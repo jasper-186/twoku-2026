@@ -148,14 +148,18 @@ function init()
     m.chat.observeField("doneFocus", "onChatDoneFocus")
 
     ' The chat option picks the layout the app starts in. The button then
-    ' cycles through all three, so it always has something to show. This
-    ' has to happen after the chat node is in hand - setting the layout
-    ' fires the observer above, which lays the chat out.
+    ' cycles through all three, so it always has something to show.
+    '
+    ' This has to happen after the chat node is in hand, and the layout is
+    ' applied by calling the handler rather than by setting the mode alone:
+    ' CustomVideo sets the mode to 0 during its own init, so assigning it
+    ' the value it already has does not fire the observer.
     if m.global.chatOption
         m.videoPlayer.streamLayoutMode = 0
     else
         m.videoPlayer.streamLayoutMode = 2
     end if
+    onToggleStreamLayout()
 
     m.options = createObject("roSGNode", "Options")
     m.options.visible = false
