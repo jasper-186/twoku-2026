@@ -420,15 +420,29 @@ sub onToggleChat()
     if m.videoPlayer.toggleChat = true
         m.chat.visible = not m.chat.visible
         m.videoPlayer.chatIsVisible = m.chat.visible
+        setChatVideoSize()
         m.videoPlayer.toggleChat = false
+    end if
+end sub
+
+' The video fills the screen when the chat is closed, so that the right
+' hand column does not sit empty over the home screen. A width and a
+' height of zero is the "fill the screen" size - the other two layouts use
+' it - and the video is drawn over the home scene, so it covers the rail.
+sub setChatVideoSize()
+    if m.chat.visible
+        m.videoPlayer.width = 1030
+        m.videoPlayer.height = 720
+    else
+        m.videoPlayer.width = 0
+        m.videoPlayer.height = 0
     end if
 end sub
 
 sub onToggleStreamLayout()
     if m.videoPlayer.streamLayoutMode = 0 'stream is shrinked
-        m.videoPlayer.width = 1030
-        m.videoPlayer.height = 720
         m.chat.visible = m.global.chatOption
+        setChatVideoSize()
         m.videoPlayer.chatIsVisible = m.chat.visible
     else if m.videoPlayer.streamLayoutMode = 1 'layout with chat on top of stream
         m.videoPlayer.width = 0

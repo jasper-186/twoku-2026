@@ -14,7 +14,7 @@ sub init()
     ' arrives before the thread has run cancels it for good.
     m.chat.control = "run"
     m.userstate_change = false
-    m.translation = 0
+    m.messageOffset = 0
 end sub
 
 sub onSetKeyboardFocus()
@@ -193,7 +193,7 @@ sub onNewComment()
 
     group = createObject("roSGNode", "Group")
     group.visible = true
-    group.translation = [5, m.translation]
+    group.translation = [5, m.messageOffset]
 
     badge_translation = 0
     for each badge in badges
@@ -455,7 +455,7 @@ sub onNewComment()
 
     m.chatPanel.appendChild(group)
 
-    if m.translation + y_translation > 700
+    if m.messageOffset + y_translation > 700
         for each chatmessage in m.chatPanel.getChildren(-1, 0)
             if chatmessage.translation[1] - y_translation < 0
                 m.chatPanel.removeChild(chatmessage)
@@ -464,7 +464,7 @@ sub onNewComment()
             end if
         end for
     else
-        m.translation += y_translation
+        m.messageOffset += y_translation
     end if
 
     '? "";display_name;": ";message
