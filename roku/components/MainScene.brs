@@ -100,10 +100,23 @@ function init()
 
     ' chatOption = checkSavedChatOption()
     chatOption = checkRegistrySection("VideoSettings", "ChatOption")
-    if chatOption <> invalid and chatOption = "true"
+    ' Options.brs writes the Boolean with ToStr(), which gives "True" and
+    ' "False" - so compare it case insensitively. No key at all means the
+    ' chat has never been turned off, so it is on.
+    if chatOption = invalid
+        m.global.addFields({chatOption: true})
+    else if LCase(chatOption) = "true"
         m.global.addFields({chatOption: true})
     else
         m.global.addFields({chatOption: false})
+    end if
+    ? "MainScene >> chatOption > " m.global.chatOption.ToStr()
+    ' The chat option picks the layout the app starts in. The button then
+    ' cycles through all three, so it always has something to show.
+    if m.global.chatOption
+        m.videoPlayer.streamLayoutMode = 0
+    else
+        m.videoPlayer.streamLayoutMode = 2
     end if
 
     ' videoBookmarks = checkVideoBookmarks()
@@ -420,41 +433,33 @@ sub onToggleChat()
     if m.videoPlayer.toggleChat = true
         m.chat.visible = not m.chat.visible
         m.videoPlayer.chatIsVisible = m.chat.visible
-        setChatVideoSize()
         m.videoPlayer.toggleChat = false
     end if
 end sub
 
-' The video fills the screen when the chat is closed, so that the right
-' hand column does not sit empty over the home screen. A width and a
-' height of zero is the "fill the screen" size - the other two layouts use
-' it - and the video is drawn over the home scene, so it covers the rail.
-sub setChatVideoSize()
-    if m.chat.visible
+' The three layouts the button cycles through. Each one has to look
+' different from the last, or the button does not appear to do anything.
+'
+' The chat is shown in the first two and hidden in the third. The video is
+' the full width of the canvas when the chat is closed, so that the right
+' hand column does not sit empty over the home scene - a width and a
+' height of zero is the "fill the screen" size, and the video is drawn
+' over the home scene, so it covers the recents rail.
+sub onToggleStreamLayout()
+    if m.videoPlayer.streamLayoutMode = 0 'chat in the right hand column
+        m.chat.visible = true
         m.videoPlayer.width = 1030
         m.videoPlayer.height = 720
-    else
+    else if m.videoPlayer.streamLayoutMode = 1 'chat on top of the stream
+        m.chat.visible = true
         m.videoPlayer.width = 0
         m.videoPlayer.height = 0
-    end if
-end sub
-
-sub onToggleStreamLayout()
-    if m.videoPlayer.streamLayoutMode = 0 'stream is shrinked
-        m.chat.visible = m.global.chatOption
-        setChatVideoSize()
-        m.videoPlayer.chatIsVisible = m.chat.visible
-    else if m.videoPlayer.streamLayoutMode = 1 'layout with chat on top of stream
-        m.videoPlayer.width = 0
-        m.videoPlayer.height = 0
-        m.chat.visible = m.global.chatOption
-        m.videoPlayer.chatIsVisible = m.chat.visible
-    else if m.videoPlayer.streamLayoutMode = 2 'no chat layout fullscreen
-        m.videoPlayer.width = 0
-        m.videoPlayer.height = 0
+    else if m.videoPlayer.streamLayoutMode = 2 'no chat, full screen
         m.chat.visible = false
-        m.videoPlayer.chatIsVisible = m.chat.visible
+        m.videoPlayer.width = 0
+        m.videoPlayer.height = 0
     end if
+    m.videoPlayer.chatIsVisible = m.chat.visible
 end sub
 
 function onKeyEvent(key, press) as Boolean
