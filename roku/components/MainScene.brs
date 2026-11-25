@@ -111,13 +111,6 @@ function init()
         m.global.addFields({chatOption: false})
     end if
     ? "MainScene >> chatOption > " m.global.chatOption.ToStr()
-    ' The chat option picks the layout the app starts in. The button then
-    ' cycles through all three, so it always has something to show.
-    if m.global.chatOption
-        m.videoPlayer.streamLayoutMode = 0
-    else
-        m.videoPlayer.streamLayoutMode = 2
-    end if
 
     ' videoBookmarks = checkVideoBookmarks()
     videoBookmarks = checkRegistrySection("VideoSettings", "VideoBookmarks")
@@ -153,6 +146,16 @@ function init()
 
     m.chat = m.top.findNode("chat")
     m.chat.observeField("doneFocus", "onChatDoneFocus")
+
+    ' The chat option picks the layout the app starts in. The button then
+    ' cycles through all three, so it always has something to show. This
+    ' has to happen after the chat node is in hand - setting the layout
+    ' fires the observer above, which lays the chat out.
+    if m.global.chatOption
+        m.videoPlayer.streamLayoutMode = 0
+    else
+        m.videoPlayer.streamLayoutMode = 2
+    end if
 
     m.options = createObject("roSGNode", "Options")
     m.options.visible = false
@@ -446,6 +449,11 @@ end sub
 ' height of zero is the "fill the screen" size, and the video is drawn
 ' over the home scene, so it covers the recents rail.
 sub onToggleStreamLayout()
+    ' The observer is registered before the chat node is in hand, so this
+    ' can fire before there is anything to lay out.
+    if m.chat = invalid
+        return
+    end if
     if m.videoPlayer.streamLayoutMode = 0 'chat in the right hand column
         m.chat.visible = true
         m.videoPlayer.width = 1030
