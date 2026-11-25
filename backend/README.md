@@ -136,3 +136,10 @@ MPEG-TS broadcasts are served straight from Twitch's CDN.
 The proxy endpoints are public, like `/getvod` and `/getlivestream` already
 are. A session token is handed out by `/getvod` and expires after two
 hours.
+
+The verification recipe for it is in
+[`../roku/.known_issues/fragmented-mp4-remux.md`](../roku/.known_issues/fragmented-mp4-remux.md),
+and the deployment-side notes — the secret in the deployment spec, the
+database on the container's filesystem, and the switch that turns the
+redaction off — are in
+[`DEPLOYMENT-NOTES.md`](DEPLOYMENT-NOTES.md).

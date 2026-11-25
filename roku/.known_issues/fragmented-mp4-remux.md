@@ -1,0 +1,216 @@
+# Fragmented-MP4 broadcasts — the remux proxy, and what it still needs
+
+## Status
+
+- **Fixed:** 2026-11-13 — the backend serves broadcasts that Twitch
+  stores as fragmented MP4 by remuxing the segments to MPEG-TS.
+- **Deployed:** the proxy is running in the backend and answering. The
+  playlist it serves lists MPEG-TS segments, and a segment probes as
+  1920x1080 h264 with aac.
+- **Still to verify on device:** a broadcast that Twitch stores as
+  fragmented MP4 has **not** been played through the proxy on a device yet.
+  See "Recipe" below.
+
+---
+
+## Why it was needed
+
+The Roku's HLS player will not start a fragmented-MP4 stream. Twitch
+stores some broadcasts that way and others as MPEG-TS, and the choice is
+per broadcast — the same channel can have both.
+
+It is not a codec problem, which is what made it hard to see:
+
+| | working broadcast | failing broadcast |
+|---|---|---|
+| variants in the master | 6 | 11 |
+| codecs | all `avc1` | `hev1` (H.265) portrait first, then `avc1` |
+| groups | one | landscape **and** portrait (Twitch's multigroup) |
+| container | MPEG-TS (`.ts`) | fragmented MP4 (`.mp4`, `EXT-X-MAP`) |
+
+Both were confirmed from the outside, on the same channel, over the same
+session — so neither the codec nor the channel was the cause.
+
+## What the player was handed
+
+Twitch's master playlist for a multigroup broadcast leads with an HEVC
+portrait rendition tagged as the source. The Roku picks a variant from
+that list, and it did not start.
+
+The same broadcast also has every rendition in fragmented MP4, which the
+player will not take either.
+
+Neither is reachable through a parameter:
+
+- `supported_codecs` filters **codecs**, and it removed the HEVC variant.
+  It says nothing about the container.
+- `multigroup_video=false` removes the portrait group.
+- There is no parameter, and no streamlink option, that asks for the
+  other container.
+
+So the container has to be changed after the fact.
+
+---
+
+## What the proxy does
+
+`backend/authhandler/proxy.py` remuxes the segments as they are
+requested:
+
+1. `getvod` resolves the broadcast with streamlink, exactly as before.
+2. If the rendition it picked is fragmented MP4 — the media playlist has
+   an `EXT-X-MAP` — a session is created and the device is handed a
+   **media playlist URL** on the backend instead of the master playlist
+   Twitch gave us.
+3. That playlist is the source playlist with `EXT-X-MAP` dropped and the
+   segment names turned into `.ts`.
+4. Each segment request fetches `init-0.mp4` and the segment, pipes them
+   through ffmpeg with the codec untouched, and serves MPEG-TS back.
+
+A ten second segment takes about a tenth of a second to remux, so
+playback starts almost immediately and nothing is held on disk beyond a
+small cache of recently used segments.
+
+**A whole broadcast is not remuxed up front.** That would be about
+eighteen gigabytes and ten minutes for a five hour broadcast, and the
+disk does not have it.
+
+### Why the device is handed the media playlist and not a master
+
+The device takes one URL and plays it. A master playlist would have to be
+resolved first, which is where the variant selection — and the HEVC
+portrait rendition — came back in. Handing it the media playlist removes
+that step entirely.
+
+This was the second attempt. The first put the **body** of a master
+playlist into the field the app reads the playback URL from, and the
+device rejected it with:
+
+```
+-- Type mismatch occurred when setting the "streamurl" field of a
+   "GetPreviousLiveStreamVideo" node
+```
+
+The app reads that field as a URL, so it has to be a URL.
+
+---
+
+## What is running
+
+| | |
+|---|---|
+| the module | `backend/authhandler/proxy.py` |
+| the sessions | the `VODProxySession` table, migration `0004` |
+| the routes | `GET /vodproxy/<token>/index.m3u8` and `GET /vodproxy/<token>/<segment>.ts` |
+
+The sessions live in the database rather than in memory because the
+backend runs four workers, and any of them may get the segment request.
+They expire after two hours and are pruned on the next request.
+
+## What it costs
+
+- **The backend is in the segment path** for fragmented-MP4 broadcasts.
+  Every segment the device watches is pulled through the server. MPEG-TS
+  broadcasts and live streams are still served straight from Twitch's CDN.
+- **The proxy endpoints are public**, like `/getvod` and `/getlivestream`
+  already are. A session token is handed out by `/getvod`; it is a random
+  128 bit value, and the server only fetches from Twitch's CDN.
+- **Disk is bounded** by the segment cache, not by the broadcast length.
+
+---
+
+## Recipe: proving it on a device
+
+The trigger is a broadcast that Twitch stores as fragmented MP4. The same
+channel has both kinds, so a broadcast from the same channel that
+**fails** is the fixture — compare it with one from the same channel that
+plays.
+
+### 1. Find a fragmented-MP4 broadcast
+
+Ask the backend for it and look at the playlist it hands back:
+
+```bash
+TOKEN=$(curl -s https://twoku-web.clstr.dev/apptoken \
+  | python3 -c "import json,sys;print(json.load(sys.stdin)['access_token'])")
+
+curl -s -X POST -H "Content-Type: application/json" \
+  -d "{\"video_id\":\"<video-id>\",\"access_token\":\"$TOKEN\",\"resolution\":\"1080p60\"}" \
+  https://twoku-web.clstr.dev/getvod \
+  | python3 -c "
+import json, sys
+d = json.load(sys.stdin)['stream_data']['streams']['1080p60']
+print('master:', d['master'])
+"
+```
+
+A broadcast that needs the proxy comes back with a `master` that points
+at `/vodproxy/`. One that does not comes back with a `master` on
+`usher.ttvnw.net`.
+
+### 2. Check the playlist and a segment from the outside
+
+```bash
+MASTER=$(curl -s -X POST -H "Content-Type: application/json" \
+  -d "{\"video_id\":\"<video-id>\",\"access_token\":\"$TOKEN\",\"resolution\":\"1080p60\"}" \
+  https://twoku-web.clstr.dev/getvod \
+  | python3 -c "
+import json, sys
+print(json.load(sys.stdin)['stream_data']['streams']['1080p60']['master'])
+")
+
+curl -s --compressed "$MASTER" -o playlist.m3u8
+grep -c '\.ts$' playlist.m3u8      # the segments, MPEG-TS
+grep -c '\.mp4$' playlist.m3u8     # should be zero
+grep -c 'EXT-X-MAP' playlist.m3u8   # should be zero
+```
+
+A segment should probe as MPEG-TS:
+
+```bash
+SEG=$(grep '\.ts$' playlist.m3u8 | head -1)
+curl -s "https://twoku-web.clstr.dev/vodproxy/<token>/$SEG" -o segment.ts
+ffprobe -v error -show_entries stream=codec_name,width,height \
+  -of default=noprint_wrappers=1 segment.ts
+```
+
+### 3. Play it on the device
+
+Open the broadcast in the app. The console log should show the playback
+beacon:
+
+```
+11-12 21:20:59.270 sdkl [beacon.signal] |VODStartInitiate ----------> TimeBase(...)
+11-12 21:20:59.270 sdkl [beacon.signal] |VODStartComplete ----------> Duration(4530 ms)
+```
+
+**The beacon is the only reliable answer.** Roku calls every video a VOD,
+live streams included, so its absence is the symptom of a video that
+never started. There is no "the video failed" line — the player just
+sits in `buffering`.
+
+If the beacon does not appear, the remux is not the problem and the
+triage in the main runbook applies.
+
+### 4. Check that nothing else broke
+
+- A **MPEG-TS** broadcast from the same channel still plays.
+- A **live stream** still plays, and is still served straight from
+  Twitch's CDN — the backend log should show a `usher.ttvnw.net` master
+  for it, not a `/vodproxy/` one.
+
+---
+
+## Cheat sheet
+
+| | |
+|---|---|
+| the module | `backend/authhandler/proxy.py` |
+| the routes | `GET /vodproxy/<token>/index.m3u8`, `GET /vodproxy/<token>/<segment>.ts` |
+| the sessions | the `VODProxySession` table |
+| the detection | the media playlist has an `EXT-X-MAP` |
+| the backend log | `Remuxing fragmented-MP4 rendition <quality> for <token>` |
+| the device log | the `VODStartInitiate` beacon |
+
+The Roku debugging documentation is at
+<https://developer.roku.com/dev/docs/debugging>.

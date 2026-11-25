@@ -139,6 +139,31 @@ because the associative array that `addFields` takes needs a literal key.
 nearest to it and was rolled back before it was tested. It should be
 treated as unproven until it has been through the recipe below.
 
+### The refresh flag is still not being set
+
+This one is live in the app as it stands, and it is the same mistake in
+a different place.
+
+`refreshUserToken` takes a global flag so that only one refresh runs at
+a time — a refresh **rotates** the refresh token, so a second one spends
+a token the first one has already replaced. But the flag is written with
+`setField`, and the field does not exist, so the write is dropped:
+
+```
+Warning occurred while setting a field of an RoSGNode
+-- Tried to set nonexistent field "tokenRefreshInProgress" of a "Node" node
+   at line 206 of file pkg:/components/common/TwitchAuth.brs
+```
+
+It is a warning, not an error, so the app carries on — the flag is simply
+never set. Two tasks that find the token expired at the same time can
+therefore both refresh it.
+
+The fix is the same shape as the helpers above: create the field with
+`hasField` and `addFields` before setting it. The setter that does that
+is written out per field, because the associative array `addFields` takes
+needs a literal key.
+
 ---
 
 ## Two things to be careful about
