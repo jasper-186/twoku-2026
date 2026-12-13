@@ -1,15 +1,16 @@
-# Fragmented-MP4 broadcasts — the remux proxy, and what it still needs
+# Fragmented-MP4 broadcasts — the remux proxy
 
 ## Status
 
 - **Fixed:** 2026-11-13 — the backend serves broadcasts that Twitch
   stores as fragmented MP4 by remuxing the segments to MPEG-TS.
-- **Deployed:** the proxy is running in the backend and answering. The
-  playlist it serves lists MPEG-TS segments, and a segment probes as
-  1920x1080 h264 with aac.
-- **Still to verify on device:** a broadcast that Twitch stores as
-  fragmented MP4 has **not** been played through the proxy on a device yet.
-  See "Recipe" below.
+- **Verified on device:** 2026-12-13 — a fragmented-MP4 broadcast was
+  played through the proxy on a Streaming Stick 4K. The device was handed
+  the proxied playlist, the playback beacon fired, and the segments
+  fetched from the proxy probe as MPEG-TS, 1920x1080 h264 with aac.
+
+Nothing is outstanding. The recipe below is kept because it is how the
+fault was found, and it is what to repeat if it comes back.
 
 ---
 
@@ -126,6 +127,9 @@ channel has both kinds, so a broadcast from the same channel that
 **fails** is the fixture — compare it with one from the same channel that
 plays.
 
+This is what was done on 2026-12-13, and it is what to repeat if the
+fault comes back.
+
 ### 1. Find a fragmented-MP4 broadcast
 
 Ask the backend for it and look at the playlist it hands back:
@@ -198,6 +202,27 @@ triage in the main runbook applies.
 - A **live stream** still plays, and is still served straight from
   Twitch's CDN — the backend log should show a `usher.ttvnw.net` master
   for it, not a `/vodproxy/` one.
+
+### What was seen
+
+On 2026-12-13, a 7.7 hour broadcast stored as fragmented MP4 was
+opened on the device. The console showed the proxied playlist URL and
+then the beacon:
+
+```
+GetPreviousLiveStreamVideo > Stream Quality Url
+https://twoku-web.clstr.dev/vodproxy/<token>/index.m3u8
+12-13 21:28:41.937 sdkl [beacon.signal] |VODStartInitiate ----------> TimeBase(357772 ms)
+12-13 21:28:41.937 sdkl [beacon.signal] |VODStartComplete ----------> Duration(6955 ms)
+```
+
+The proxied playlist listed 2775 `.ts` segments with no `.mp4`
+references and no `EXT-X-MAP`. The first segment and the one twelve
+hundred segments in were both MPEG-TS, 1920x1080 h264 with aac — so the
+whole broadcast is reachable, not just the start of it.
+
+An MPEG-TS broadcast from the same channel played at the same time,
+straight from Twitch's CDN.
 
 ---
 
