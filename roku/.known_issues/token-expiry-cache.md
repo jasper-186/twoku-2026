@@ -139,15 +139,15 @@ because the associative array that `addFields` takes needs a literal key.
 nearest to it and was rolled back before it was tested. It should be
 treated as unproven until it has been through the recipe below.
 
-### The refresh flag is still not being set
+### The refresh flag was not being set
 
-This one is live in the app as it stands, and it is the same mistake in
-a different place.
+This one was live in the app, and it is the same mistake in a different
+place.
 
 `refreshUserToken` takes a global flag so that only one refresh runs at
 a time — a refresh **rotates** the refresh token, so a second one spends
-a token the first one has already replaced. But the flag is written with
-`setField`, and the field does not exist, so the write is dropped:
+a token the first one has already replaced. But the flag was written with
+`setField`, and the field did not exist, so the write was dropped:
 
 ```
 Warning occurred while setting a field of an RoSGNode
@@ -155,14 +155,22 @@ Warning occurred while setting a field of an RoSGNode
    at line 206 of file pkg:/components/common/TwitchAuth.brs
 ```
 
-It is a warning, not an error, so the app carries on — the flag is simply
-never set. Two tasks that find the token expired at the same time can
-therefore both refresh it.
+It is a warning, not an error, so the app carried on — the flag was
+simply never set. Two tasks that found the token expired at the same
+time could therefore both refresh it.
 
 The fix is the same shape as the helpers above: create the field with
 `hasField` and `addFields` before setting it. The setter that does that
 is written out per field, because the associative array `addFields` takes
 needs a literal key.
+
+**A Boolean is the one type that can be left alone.** A field that holds
+`false` is not the same as a field that is not there, and the wait has
+to tell those apart — so the flag cannot be an expiry, which is a number
+and would read as `invalid` when it is unknown.
+
+**Fixed and checked on device** 2026-12-13: the warning is gone, and a
+cold start does one refresh rather than two.
 
 ---
 

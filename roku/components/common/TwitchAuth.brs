@@ -96,6 +96,24 @@ function validateToken(token as string) as Object
 end function
 
 
+' The flag that keeps two tasks from refreshing the token at the same
+' time. The global node does not have the field until it is added, and
+' setField on a field that is not there only warns - the write is dropped
+' and the flag is never set - so it is added with the value it should
+' hold. That gives the field its type as well: addFields takes the type
+' from the value, so it cannot create a field from an invalid one.
+'
+' A Boolean is the one type that can be left alone: a field that holds
+' false is not the same as a field that is not there, and the wait below
+' has to tell those apart.
+sub setTokenRefreshInProgress(value as Boolean)
+    if m.global.hasField("tokenRefreshInProgress")
+        m.global.setField("tokenRefreshInProgress", value)
+    else
+        m.global.addFields({ "tokenRefreshInProgress": value })
+    end if
+end sub
+
 function refreshToken() as void
     ? "Refreshing user token..."
     refreshUserToken()
@@ -137,16 +155,18 @@ function refreshUserToken() as void
     ' Only one refresh at a time. Several tasks can find the token expired
     ' at once, and every refresh rotates the refresh token - so a second
     ' one spends a token the first one has already replaced.
+    ' A field that is not there reads as invalid, and invalid is not true,
+    ' so the first caller does not wait for anybody.
     waited = 0
     while m.global.tokenRefreshInProgress = true and waited < 15000
         sleep(200)
         waited = waited + 200
     end while
-    m.global.setField("tokenRefreshInProgress", true)
+    setTokenRefreshInProgress(true)
 
     sec = createObject("roRegistrySection", "LoggedInUserData")
     if NOT sec.Exists("UserToken") or sec.Read("UserToken") = ""
-        m.global.setField("tokenRefreshInProgress", false)
+        setTokenRefreshInProgress(false)
          ? "No user token found, skipping refresh"
          return
     end if
@@ -154,7 +174,7 @@ function refreshUserToken() as void
     storedToken = sec.Read("UserToken")
     ? "Validating user token..."
     if validateToken(storedToken) <> invalid
-        m.global.setField("tokenRefreshInProgress", false)
+        setTokenRefreshInProgress(false)
         ? "User token is still valid, skipping refresh"
         ' The token in use can be an older one that a refresh elsewhere has
         ' already replaced, so take the stored one.
@@ -168,7 +188,7 @@ function refreshUserToken() as void
     url.SetMessagePort(port)
     token = getUserRefreshToken()
     if token = ""
-        m.global.setField("tokenRefreshInProgress", false)
+        setTokenRefreshInProgress(false)
         ? "No refresh token found, cannot refresh"
         clearLogin()
         return
@@ -176,19 +196,19 @@ function refreshUserToken() as void
     url.AsyncPostFromString("code=" + token)
     msg = port.WaitMessage(0)
     if msg = invalid
-        m.global.setField("tokenRefreshInProgress", false)
+        setTokenRefreshInProgress(false)
         ? "No response from the backend - keeping the stored login"
         return
     end if
     response_text = msg.GetString()
     oauth_token = ParseJson(response_text)
     if oauth_token = invalid
-        m.global.setField("tokenRefreshInProgress", false)
+        setTokenRefreshInProgress(false)
         ? "Could not read the refresh response - keeping the stored login"
         return
     end if
     if oauth_token.access_token = invalid or oauth_token.refresh_token = invalid
-        m.global.setField("tokenRefreshInProgress", false)
+        setTokenRefreshInProgress(false)
         ? "Invalid tokens received during refresh"
         clearLogin()
         return
@@ -203,7 +223,7 @@ function refreshUserToken() as void
     saveLogin(oauth_token.access_token, oauth_token.refresh_token, response.login)
     ' The flag is held until the new token is stored, so that a task waiting
     ' for it finds the new token rather than the one that just expired.
-    m.global.setField("tokenRefreshInProgress", false)
+    setTokenRefreshInProgress(false)
 end function
 
 function getUserRefreshToken()

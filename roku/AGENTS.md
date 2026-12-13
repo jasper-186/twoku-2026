@@ -226,7 +226,11 @@ user-token-vs-app-token fallback:
   `refreshUserToken` takes a global flag and the other tasks wait for it.
   When the stored token turns out to be valid, it is copied into
   `m.global.userToken` — the token in use can be an older one that a refresh
-  elsewhere has already replaced.
+  elsewhere has already replaced. The "only one refresh at a time" flag
+  has to be **created** before it is written: `setField` on a field the
+  global node does not have only warns, and the write is dropped. See
+  [`.known_issues/token-expiry-cache.md`](.known_issues/token-expiry-cache.md)
+  for what the global node will and will not do.
 
 POSTs are not wrapped in a helper. `GetLiveStream.brs`,
 `GetPreviousLiveStreamVideo.brs` and `GetAuth.brs` each build their own
@@ -406,15 +410,6 @@ conventions](.known_issues/README.md).
   `waitForAppToken()`, which busy-waits on `m.global.appBearerToken`.
   `HomeScene.init` starts `GetStreams` before `MainScene.init` defines it, so
   the first browse request can abort on a type error.
-- **`common/TwitchAuth.brs`** — the "only one refresh at a time" flag is
-  never actually set. `refreshUserToken` writes
-  `m.global.tokenRefreshInProgress`, but the global node does not have that
-  field, so the write is dropped with a warning and two tasks that find the
-  token expired at once can still both refresh it — which spends the refresh
-  token twice. A refresh **rotates** the refresh token, so this matters. The
-  field has to be created before it is written; see
-  [`.known_issues/token-expiry-cache.md`](.known_issues/token-expiry-cache.md)
-  for what the global node will and will not do.
 - **`CustomVideo.brs`** — `VideoBookmarks` is assembled as a hand-built
   string, and the loop that writes it out is preceded by the insert of the
   new entry. Keep the insert before the loop and let the loop be the only
