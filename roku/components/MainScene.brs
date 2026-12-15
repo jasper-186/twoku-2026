@@ -68,6 +68,9 @@ function init()
     ' Seed the user token before anything can ask for it. GetUser starts
     ' below, and a browse refresh may already have replaced the token in the
     ' registry - do not overwrite that with the older copy.
+    ' The token's expiry is not seeded here: it lives in the registry next
+    ' to the token, and refreshUserToken reads the two together, so they
+    ' cannot get out of step.
     if m.global.userToken = invalid
         userToken = checkRegistrySection("LoggedInUserData", "UserToken")
         if userToken <> invalid and userToken <> ""

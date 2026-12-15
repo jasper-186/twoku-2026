@@ -49,7 +49,7 @@ function getStreamLink() as Object
     response = ParseJson(response_string)
 
     ? "GetAuth - getStreamLink - response: " + response_string
-    saveLogin(oauth_token.access_token, oauth_token.refresh_token, response.login)
+    saveLogin(oauth_token.access_token, oauth_token.refresh_token, response.login, expiryFromNow(response.expires_in))
 
     return ""
 end function

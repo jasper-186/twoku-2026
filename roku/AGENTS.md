@@ -193,8 +193,8 @@ a helper is only in scope inside the component that included it.
 
 | File | Provides |
 |---|---|
-| `common/Http.brs` | `newUrlTransfer()`, `waitForAppToken()`, `waitForUserToken()`, `redactToken()`, `redactUrl()` |
-| `common/TwitchAuth.brs` | `createUrl()`, `createUserUrl()`, `GETJSON()`, `GETJSONPublic()`, `validateToken()`, `refreshToken()`, `refreshUserToken()`, `refreshAppToken()`, `getUserRefreshToken()`, `saveLogin()`, `clearLogin()` |
+| `common/Http.brs` | `newUrlTransfer()`, `waitForAppToken()`, `waitForUserToken()`, `redactToken()`, `redactUrl()`, `nowInSeconds()`, `expiryFromNow()`, `tokenIsFresh()`, `setUserTokenExpiry()`, `setAppTokenExpiry()` |
+| `common/TwitchAuth.brs` | `createUrl()`, `createUserUrl()`, `GETJSON()`, `GETJSONPublic()`, `validateToken()`, `refreshToken()`, `refreshUserToken()`, `refreshAppToken()`, `getUserRefreshToken()`, `saveLogin()`, `clearLogin()`, `setGlobalUserToken()`, `rememberUserTokenExpiry()`, `setTokenRefreshInProgress()` |
 | `common/TwitchApi.brs` | `lookupUserByLogin()`, `lookupUserByLoginAuthed()`, `ensureGlobalBTTVEmotes()`, `ensureChannelFFZEmotes()` |
 | `common/TwitchImages.brs` | `resizeTwitchImageUrl()` |
 | `common/Format.brs` | `formatCountAbbrev()`, `secondsSinceISO8601()`, `formatElapsedHMS()` |
@@ -232,6 +232,44 @@ user-token-vs-app-token fallback:
   [`.known_issues/token-expiry-cache.md`](.known_issues/token-expiry-cache.md)
   for what the global node will and will not do.
 
+### The token expiry cache
+
+Twitch says how long a token is good for, in the same response that
+validates it, so the app does not ask "is this token still good?" before
+every request — it asks once and remembers the answer.
+
+- `validateToken()` returns the parsed response (not `true`), so the caller
+  can read `expires_in`.
+- The expiry is an **absolute time in epoch seconds**, kept as a string.
+  `nowInSeconds()` (`common/Http.brs`) is the clock, `expiryFromNow()`
+  turns a lifetime into an absolute time, and `tokenIsFresh()` decides
+  whether the token is still good.
+- The user token's expiry lives in the registry as
+  `LoggedInUserData.UserTokenExpiresAt`, next to the token, so it survives
+  a restart. It is read back out **inside `refreshUserToken`**, not in
+  `MainScene.init` — the tasks start first, so by the time `MainScene.init`
+  ran the token might already have been replaced by a refresh.
+- The app token's expiry comes from the `/apptoken` response and is
+  recorded by `GetToken` itself, where the token arrives.
+- `refreshToken()` trusts the remembered expiry; `refreshToken(true)`
+  does not. A caller that has just been given a **401** must not trust it,
+  because the token could have been revoked while the expiry still said it
+  was good.
+
+**The BrightScript traps in it** — all of these were found on the device,
+and all of them fail quietly rather than loudly:
+
+| | |
+|---|---|
+| `roTimespan.TotalSeconds()` | **not** the time of day — it counts from its Mark point, which is set at creation, so a fresh one answers `0`. Use `roDateTime.AsSeconds()`. |
+| `GetTotalSeconds()` | does not exist. The method is `TotalSeconds()`. |
+| `Str(1797337615)` | `1.797338e+09` — scientific notation. Use `StrI`. |
+| `Val("1797337615")` | a Float, out by a second or two at that magnitude. Use `StrToI`. |
+| `StrI(1797337615)` | `" 1797337615"` — a leading space. Trim it: `"...".Trim()`. `Trim` is a String method, not a global function. |
+| `addFields` | **creates** a field but does **not replace** one that is already there. |
+| `setField` | **replaces** a field but only **warns** about one that is not there — the write is dropped. |
+| `Format("%d", x)` | not a global function. Use `roString.Format`. |
+
 POSTs are not wrapped in a helper. `GetLiveStream.brs`,
 `GetPreviousLiveStreamVideo.brs` and `GetAuth.brs` each build their own
 `roUrlTransfer` and call `AsyncPostFromString` directly.
@@ -255,6 +293,12 @@ function not found in BrightScript Component or interface" and stops the
 script. `addFields` takes the field's type from the value, so it cannot
 create a field from an `invalid` value either.
 
+**`addFields` creates, `setField` replaces.** Probed on device: a second
+`addFields` on a key that is already there leaves the old value alone,
+and a `setField` on a key that is not there only warns and drops the
+write. So a field is **created** with `addFields` and then **set** with
+`setField`.
+
 The fields below are created by `MainScene.init`, but the tasks that use
 them start before it runs — `HomeScene.init` starts `GetStreams` — so
 anything a task writes has to be created on demand. See
@@ -267,6 +311,9 @@ for the working shape.
 | `appClientId` | Twitch client id from `/apptoken` | `MainScene.brs:181` |
 | `appBearerToken` | App-level OAuth bearer token | `MainScene.brs:182` |
 | `userToken` | User OAuth token; `""` = anonymous, `invalid` = logged out / unset | `MainScene.brs`, `common/TwitchAuth.brs` |
+| `userTokenExpiresAt` | When the user token runs out, as seconds since the epoch; `""` = not known | `common/TwitchAuth.brs` |
+| `appTokenExpiresAt` | When the app token runs out, as seconds since the epoch; `""` = not known | `components/GetToken.brs` |
+| `tokenRefreshInProgress` | The "only one refresh at a time" flag | `common/TwitchAuth.brs` |
 | `videoQuality` | Index into the quality ladder (0 = 1080p60 … 6 = 160p). The index already encodes the framerate, so there is no separate one. | `MainScene.brs`, `Options.brs` |
 | `chatOption` | Chat on/off — applied when the stream layout is set. The OK button during playback is a per-stream override on top of it. | `MainScene.brs`, `Options.brs` |
 | `globalBadges` | Chat badge cache (Helix shape) | `ChatIrc.brs` |
@@ -284,9 +331,12 @@ Stored in `roRegistrySection`. Two sections matter:
 
 - **`LoggedInUserData`** — `UserToken`, `RefreshToken`, `LoggedInUserName`
   (the Twitch *login*), `LoggedInUser` (the *display name* — written but only
-  `Exists`-gated, never read), plus a `Reset` flag used to clear the section
-  on first run after a known-bad state, and `RecentStreamers` (JSON blob of
-  recently watched channels, capped at `m.maxRecents` = 20). `saveLogin` /
+  `Exists`-gated, never read), `UserTokenExpiresAt` (when the token runs
+  out, as seconds since the epoch — the token expiry cache, so the next run
+  does not have to ask Twitch about it), plus a `Reset` flag used to clear
+  the section on first run after a known-bad state, and `RecentStreamers`
+  (JSON blob of recently watched channels, capped at `m.maxRecents` = 20).
+  `saveLogin` /
   `clearLogin` in `common/TwitchAuth.brs` are the entry points.
 - **`VideoSettings`** — `VideoQuality`, `ChatOption`,
   `VideoBookmarks` (playback resume positions).
