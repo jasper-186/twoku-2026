@@ -16,9 +16,9 @@ it serves is in `roku/`.
 | `/unregister` | POST | Exchanges the device code for tokens. *(The name is historical — this is the token-exchange step.)* |
 | `/refresh` | POST | Exchanges a refresh token for a new access token. Returns the upstream status code, so a rejected refresh token comes back as `400`. |
 | `/apptoken` | GET | Mints an app-level token and returns it with the client id. |
-| `/getlivestream` | POST | Resolves a live stream's playback URL via `streamlink`. |
-| `/getvod` | POST | Resolves a VOD's playback URL via `streamlink`. |
-| `/vodproxy/<token>/index.m3u8` | GET | The MPEG-TS playlist for a broadcast that Twitch stores as fragmented MP4. This is the URL the device is given in place of the playback URL. |
+| `/getlivestream` | POST | Resolves a live stream's playback URL via `streamlink`. Answers `404` when the channel is offline. |
+| `/getvod` | POST | Resolves a VOD's playback URL via `streamlink`. Answers `404` when the broadcast is gone. |
+| `/vodproxy/<token>/index.m3u8` | GET | The MPEG-TS playlist for a broadcast or a live stream that Twitch stores as fragmented MP4. This is the URL the device is given in place of the playback URL. |
 | `/vodproxy/<token>/<segment>.ts` | GET | One segment of that playlist, remuxed to MPEG-TS. |
 
 The device-code flow:
@@ -130,12 +130,26 @@ handed the proxied media playlist. A ten second segment takes about a
 tenth of a second to remux, so playback starts almost immediately and
 nothing is held on disk beyond a small cache.
 
-Only fragmented-MP4 broadcasts go through the proxy. Live streams and
-MPEG-TS broadcasts are served straight from Twitch's CDN.
+**Live streams are the same case, and they are handled the same way.**
+`/getlivestream` checks its rendition too. A live channel is stored as
+either MPEG-TS or fragmented MP4, and the choice is per channel — roughly
+a quarter of the live channels are fragmented MP4, and the player refused
+to start those.
+
+A live playlist is a **sliding window** rather than a fixed list, so the
+proxy differs from the broadcast case in three ways: the init segment comes
+from the `EXT-X-MAP` URI rather than from `init-0.mp4` next to the
+playlist, the segment names are absolute CDN URLs, and the source playlist
+is re-read as the window moves. The `live` flag on the `VODProxySession`
+row is what tells the proxy which case it is dealing with.
+
+Only fragmented-MP4 broadcasts and live streams go through the proxy.
+MPEG-TS broadcasts and MPEG-TS live streams are served straight from
+Twitch's CDN.
 
 The proxy endpoints are public, like `/getvod` and `/getlivestream` already
-are. A session token is handed out by `/getvod` and expires after two
-hours.
+are. A session token is handed out by `/getvod` or `/getlivestream` and
+expires after two hours.
 
 The verification recipe for it is in
 [`../roku/.known_issues/fragmented-mp4-remux.md`](../roku/.known_issues/fragmented-mp4-remux.md),

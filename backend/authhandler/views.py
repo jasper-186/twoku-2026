@@ -127,12 +127,12 @@ def rewrite_master_urls(stream_data):
 
 @csrf_exempt
 def vodproxy_playlist(request, token):
-    """The MPEG-TS playlist for a remuxed broadcast."""
+    """The MPEG-TS playlist for a remuxed broadcast or live stream."""
     session = vodproxy.get_session(token)
     if session is None:
         return HttpResponse("unknown or expired proxy session", status=404)
     try:
-        remuxer = vodproxy.remuxer_for(session.token, session.source_url)
+        remuxer = vodproxy.remuxer_for(session.token, session.source_url, live=session.live)
         playlist = remuxer.ts_playlist()
     except Exception as e:
         logger.error(f"Could not build the proxy playlist for {token}: {str(e)}")
@@ -142,14 +142,14 @@ def vodproxy_playlist(request, token):
 
 @csrf_exempt
 def vodproxy_segment(request, token, name):
-    """One segment of a remuxed broadcast, as MPEG-TS."""
+    """One segment of a remuxed broadcast or live stream, as MPEG-TS."""
     session = vodproxy.get_session(token)
     if session is None:
         return HttpResponse("unknown or expired proxy session", status=404)
     if not name or '/' in name or '..' in name or not name.endswith('.ts'):
         return HttpResponse("bad segment name", status=400)
     try:
-        remuxer = vodproxy.remuxer_for(session.token, session.source_url)
+        remuxer = vodproxy.remuxer_for(session.token, session.source_url, live=session.live)
         data = remuxer.segment(name)
     except Exception as e:
         logger.error(f"Remux failed for {name}: {str(e)}")
@@ -342,6 +342,26 @@ def apptoken(request):
         logger.error(f"Device registration error: {str(e)}")
         return JsonResponse({'error': str(e)}, status=400)
 
+def streamlink_error(result, offline_message):
+    """The error a failed streamlink run reported, as a message.
+
+    streamlink exits with a non-zero code for a channel that is simply
+    offline, and for a broadcast that is gone. Neither is a server fault -
+    it is the answer to the question that was asked. Anything else is a
+    real error, and the caller gets a 500 for it.
+    """
+    stdout = result.stdout.decode('utf-8', 'replace')
+    try:
+        parsed = json.loads(stdout)
+    except ValueError:
+        parsed = {}
+    message = parsed.get('error', '')
+    if 'No playable streams found' in message:
+        return offline_message
+    stderr = result.stderr.decode('utf-8', 'replace').strip()
+    return stderr or message or ('Return code: ' + str(result.returncode))
+
+
 @csrf_exempt
 def getlivestream(request):
     if request.method != 'POST':
@@ -376,14 +396,22 @@ def getlivestream(request):
             )
             
             if result.returncode != 0:
-                error_message = "Return code: " + str(result.returncode) + " - " + result.stderr.decode('utf-8')
+                error_message = streamlink_error(result, 'channel is offline')
                 logger.error(f"Streamlink error(stderr): {error_message}")
                 logger.error(f"Streamlink error(stdout): {result.stdout.decode('utf-8')}")
+                # A channel that is offline is the answer to the question,
+                # not a fault, so it is a 404 rather than a 500.
+                if error_message == 'channel is offline':
+                    return JsonResponse({'error': error_message}, status=404)
                 return JsonResponse({'error': error_message}, status=500)
             
             stream_data = json.loads(result.stdout.decode('utf-8'))
             rewrite_master_urls(stream_data)
-            vodproxy.normalize_quality(stream_data, resolution)
+            quality = vodproxy.normalize_quality(stream_data, resolution)
+            if quality:
+                vodproxy.prune_sessions()
+                vodproxy.proxy_if_fragmented(
+                    stream_data, quality, settings.DJANGO_BASE_URL, live=True)
             logger.info(f"Stream URL: {summarize_stream(stream_data)}")
             return JsonResponse({'stream_data': stream_data})
         
@@ -429,9 +457,13 @@ def getvod(request):
             )
             
             if result.returncode != 0:
-                error_message = "Return code: " + str(result.returncode) + " - " + result.stderr.decode('utf-8')
+                error_message = streamlink_error(result, 'video is not available')
                 logger.error(f"Streamlink error(stderr): {error_message}")
                 logger.error(f"Streamlink error(stdout): {result.stdout.decode('utf-8')}")
+                # A broadcast that is gone is the answer to the question,
+                # not a fault, so it is a 404 rather than a 500.
+                if error_message == 'video is not available':
+                    return JsonResponse({'error': error_message}, status=404)
                 return JsonResponse({'error': error_message}, status=500)
             
             stream_data = json.loads(result.stdout.decode('utf-8'))

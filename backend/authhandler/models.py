@@ -15,16 +15,17 @@ class Device(models.Model):
 
 
 class VODProxySession(models.Model):
-    """A fragmented-MP4 broadcast that is being remuxed for the device.
+    """A fragmented-MP4 broadcast or live stream that is being remuxed.
 
     The Roku player will not start a fragmented-MP4 stream, and Twitch stores
-    some broadcasts in that format and others as MPEG-TS. The session holds
-    the source playlist so that any worker can serve the remuxed segments;
+    some broadcasts that way and others as MPEG-TS. The session holds the
+    source playlist so that any worker can serve the remuxed segments;
     the token is what the device is handed.
     """
     id = models.AutoField(primary_key=True)
     token = models.CharField(max_length=64, unique=True)
-    source_url = models.CharField(max_length=1024)
+    source_url = models.CharField(max_length=2048)
+    live = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
