@@ -113,6 +113,14 @@
             fontSize="12"
             fontUri="pkg:/fonts/Inter-Regular.ttf"
             translation="[37,119]" />
+        <SimpleLabel
+            id="streamError"
+            text=""
+            color="0xA970FFFF"
+            fontSize="20"
+            fontUri="pkg:/fonts/Inter-SemiBold.ttf"
+            translation="[370,150]"
+            visible="false" />
         <RowList 
             id="streamItem"
             itemComponentName="ChannelStreamItem"

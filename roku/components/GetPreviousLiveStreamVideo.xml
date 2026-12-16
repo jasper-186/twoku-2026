@@ -6,6 +6,7 @@
         <field id="videoId" type="string" />
         <field id="streamUrl" type="uri" alwaysNotify="true" />
         <field id="thumbnailInfo" type="assocarray" />
+        <field id="errorMessage" type="string" value="" />
     </interface>
     
     <script type="text/brightscript" uri="pkg:/components/GetPreviousLiveStreamVideo.brs" />

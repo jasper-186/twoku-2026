@@ -50,6 +50,11 @@ function getStreamLink() as Object
 
     url.AsyncPostFromString(FormatJson(request))
     msg = port.WaitMessage(0)
+    if msg = invalid
+        ? "GetPreviousLiveStreamVideo > getStreamLink > no response from the backend"
+        m.top.errorMessage = "Could not reach the server"
+        return ""
+    end if
     response_string = msg.GetString()
 
     ? "GetPreviousLiveStreamVideo > getStreamLink > response received"
@@ -57,17 +62,47 @@ function getStreamLink() as Object
 
     if response = invalid
         ? "GetPreviousLiveStreamVideo > getStreamLink > invalid response"
+        m.top.errorMessage = "Could not reach the server"
+        return ""
+    end if
+
+    ' A broadcast that is gone comes back as an error rather than as a
+    ' stream, so there is no stream_data to read. Reading it anyway would
+    ' be a runtime error.
+    if response.error <> invalid and response.error <> ""
+        ? "GetPreviousLiveStreamVideo > getStreamLink > error: " + response.error
+        m.top.errorMessage = "This video is not available"
         return ""
     end if
 
     stream_data = response.stream_data
-    stream_quality = stream_data.streams[videoQualityText]
+    if stream_data = invalid
+        ? "GetPreviousLiveStreamVideo > getStreamLink > no stream data"
+        m.top.errorMessage = "This video is not available"
+        return ""
+    end if
+
+    streams = stream_data.streams
+    if streams = invalid
+        ? "GetPreviousLiveStreamVideo > getStreamLink > no streams"
+        m.top.errorMessage = "This video is not available"
+        return ""
+    end if
+
+    stream_quality = streams[videoQualityText]
+    if stream_quality = invalid
+        ? "GetPreviousLiveStreamVideo > getStreamLink > no " + videoQualityText + " stream"
+        m.top.errorMessage = "This video is not available"
+        return ""
+    end if
+
     ? "GetPreviousLiveStreamVideo > Stream Quality Text"
     ? videoQualityText
     ? "GetPreviousLiveStreamVideo > Stream Quality Url"
     ? redactUrl(stream_quality.master)
     link = stream_quality.master
     m.top.thumbnailInfo = { video_id: m.top.videoId }
+    m.top.errorMessage = ""
     return link
 end function
 

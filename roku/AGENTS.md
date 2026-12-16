@@ -362,9 +362,14 @@ file at the root of the package, read by `common/Env.brs`:
 - `GET /register`, `POST /unregister` — device-code login flow.
 - `POST /refresh` — exchange refresh token for new access token.
 - `POST /getlivestream` — body `{twitch_channel, access_token, resolution}`;
-  returns `stream_data.streams[<quality>].master`.
+  returns `stream_data.streams[<quality>].master`. A `404` with no
+  `stream_data` means the channel is offline.
 - `POST /getvod` — body `{video_id, access_token, resolution}`; same response
-  shape.
+  shape. A `404` with no `stream_data` means the broadcast is gone.
+- `GET /vodproxy/<token>/index.m3u8`, `GET /vodproxy/<token>/<segment>.ts` —
+  the MPEG-TS playlist and its segments, for a broadcast or a live stream
+  that Twitch stores as fragmented MP4. The `master` above points here for
+  those.
 
 The actual client secret lives in the backend, not on the device.
 
@@ -434,6 +439,22 @@ choice is per broadcast, and every rendition of a fragmented-MP4 broadcast is
 fragmented MP4. There is no parameter that asks for the other container, so
 the backend remuxes those segments to MPEG-TS on demand and serves them
 from `/vodproxy/`. See the backend's README.
+
+**The same applies to live streams.** A live channel is stored as either
+MPEG-TS or fragmented MP4, and the choice is per channel — about a quarter
+of live channels are fragmented MP4. `/getlivestream` remuxes those the same
+way. A live playlist is a sliding window rather than a fixed list, so the
+proxy re-reads it as it moves, takes the init segment from the `EXT-X-MAP`
+URI rather than from `init-0.mp4`, and keeps the URL of every segment it
+has seen so the player can reach back for one that has rolled out of the
+window.
+
+When a stream cannot be resolved — the channel is offline, the broadcast is
+gone — the backend answers `404` with `{"error": ...}` and **no**
+`stream_data`. `GetLiveStream.brs` and `GetPreviousLiveStreamVideo.brs`
+check for that and set `errorMessage` rather than reading `stream_data` off
+a response that has none; `ChannelPage` shows that message on the page.
+Reading `stream_data` unguarded is a runtime error.
 
 `components/common/WebSocket.brs` is an RFC-6455 BrightScript WebSocket
 client. It is `ws://`-only: `roStreamSocket` has no native TLS, so a

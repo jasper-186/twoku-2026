@@ -1,4 +1,4 @@
-# Fragmented-MP4 broadcasts — the remux proxy
+# Fragmented-MP4 broadcasts and live streams — the remux proxy
 
 ## Status
 
@@ -8,9 +8,13 @@
   played through the proxy on a Streaming Stick 4K. The device was handed
   the proxied playlist, the playback beacon fired, and the segments
   fetched from the proxy probe as MPEG-TS, 1920x1080 h264 with aac.
-
-Nothing is outstanding. The recipe below is kept because it is how the
-fault was found, and it is what to repeat if it comes back.
+- **Fixed:** 2026-12-16 — **live streams** that Twitch stores as
+  fragmented MP4 are remuxed too. They were not before, and the player
+  refused to start them.
+- **Not yet verified on device:** 2026-12-16 — the live remux has been
+  checked from the outside (the proxied playlist lists `.ts` segments
+  with no `EXT-X-MAP`, and the segments probe as MPEG-TS), but it has
+  not yet been played on a device. The recipe below is how to do that.
 
 ---
 
@@ -31,6 +35,17 @@ It is not a codec problem, which is what made it hard to see:
 
 Both were confirmed from the outside, on the same channel, over the same
 session — so neither the codec nor the channel was the cause.
+
+**The same is true of live streams.** A live channel is either stored as
+MPEG-TS or as fragmented MP4, and the choice is per channel and can
+change between broadcasts. Roughly a quarter of the live channels
+sampled were fragmented MP4. A live stream in that format did not start
+on the device either — it sat in `buffering` and then reported
+`playback error: -5 - malformed data`, with no playback beacon.
+
+That was not a device fault: the same channel failed the same way on a
+different device with the same Roku OS, and MPEG-TS live channels played
+fine on both.
 
 ## What the player was handed
 
@@ -58,15 +73,16 @@ So the container has to be changed after the fact.
 `backend/authhandler/proxy.py` remuxes the segments as they are
 requested:
 
-1. `getvod` resolves the broadcast with streamlink, exactly as before.
+1. `getvod` (and, since 2026-12-16, `getlivestream`) resolves the
+   broadcast with streamlink, exactly as before.
 2. If the rendition it picked is fragmented MP4 — the media playlist has
    an `EXT-X-MAP` — a session is created and the device is handed a
    **media playlist URL** on the backend instead of the master playlist
    Twitch gave us.
 3. That playlist is the source playlist with `EXT-X-MAP` dropped and the
    segment names turned into `.ts`.
-4. Each segment request fetches `init-0.mp4` and the segment, pipes them
-   through ffmpeg with the codec untouched, and serves MPEG-TS back.
+4. Each segment request fetches the init segment and the segment, pipes
+   them through ffmpeg with the codec untouched, and serves MPEG-TS back.
 
 A ten second segment takes about a tenth of a second to remux, so
 playback starts almost immediately and nothing is held on disk beyond a
@@ -75,6 +91,37 @@ small cache of recently used segments.
 **A whole broadcast is not remuxed up front.** That would be about
 eighteen gigabytes and ten minutes for a five hour broadcast, and the
 disk does not have it.
+
+### Live streams and the sliding window
+
+A broadcast is a fixed playlist. A live stream is not: the playlist the
+CDN serves is a **sliding window** of about a dozen segments that moves
+on as the broadcast goes. Three things follow, and the proxy handles
+each of them:
+
+| | broadcast | live stream |
+|---|---|---|
+| segment names | relative (`0.mp4`) | absolute CDN URLs |
+| the init segment | `init-0.mp4` next to the playlist | its own URL in `EXT-X-MAP` |
+| the playlist | fixed | re-read, because it moves |
+
+- The init segment is read from the `EXT-X-MAP` URI. The old code
+  assumed `init-0.mp4` next to the playlist, which does not exist for a
+  live stream — that URL answers `400`.
+- The segment URL of every segment that has been seen is kept by name.
+  The player reaches back a segment or two behind the window, and the
+  segment it wants has already rolled out of it.
+- The source playlist is re-read when it is asked for, at most once a
+  second. The segment URLs are stable for a given media-sequence
+  number, so a cached segment is still the same segment.
+
+`#EXT-X-TWITCH-PREFETCH` lines are dropped: they point at segments that
+are not in the window yet, and straight at Twitch's CDN in fragmented
+MP4, which is the container the player will not take.
+
+The `live` flag on the session is what tells the proxy which of the two
+it is dealing with. It is on the `VODProxySession` row, so any worker
+can serve the segments.
 
 ### Why the device is handed the media playlist and not a master
 
@@ -101,7 +148,7 @@ The app reads that field as a URL, so it has to be a URL.
 | | |
 |---|---|
 | the module | `backend/authhandler/proxy.py` |
-| the sessions | the `VODProxySession` table, migration `0004` |
+| the sessions | the `VODProxySession` table, migrations `0004` and `0005` |
 | the routes | `GET /vodproxy/<token>/index.m3u8` and `GET /vodproxy/<token>/<segment>.ts` |
 
 The sessions live in the database rather than in memory because the
@@ -110,12 +157,14 @@ They expire after two hours and are pruned on the next request.
 
 ## What it costs
 
-- **The backend is in the segment path** for fragmented-MP4 broadcasts.
-  Every segment the device watches is pulled through the server. MPEG-TS
-  broadcasts and live streams are still served straight from Twitch's CDN.
+- **The backend is in the segment path** for fragmented-MP4 broadcasts
+  and for fragmented-MP4 live streams. Every segment the device watches
+  is pulled through the server. MPEG-TS broadcasts and MPEG-TS live
+  streams are still served straight from Twitch's CDN.
 - **The proxy endpoints are public**, like `/getvod` and `/getlivestream`
-  already are. A session token is handed out by `/getvod`; it is a random
-  128 bit value, and the server only fetches from Twitch's CDN.
+  already are. A session token is handed out by `/getvod` or
+  `/getlivestream`; it is a random 128 bit value, and the server only
+  fetches from Twitch's CDN.
 - **Disk is bounded** by the segment cache, not by the broadcast length.
 
 ---
@@ -199,9 +248,55 @@ triage in the main runbook applies.
 ### 4. Check that nothing else broke
 
 - A **MPEG-TS** broadcast from the same channel still plays.
-- A **live stream** still plays, and is still served straight from
-  Twitch's CDN — the backend log should show a `usher.ttvnw.net` master
-  for it, not a `/vodproxy/` one.
+- An **MPEG-TS live stream** still plays, and is still served straight
+  from Twitch's CDN — the backend log should show a `usher.ttvnw.net`
+  master for it, not a `/vodproxy/` one.
+
+### 5. The live stream case
+
+The same recipe, with the live endpoint. A live channel that is stored as
+fragmented MP4 comes back with a `master` that points at `/vodproxy/`,
+and one that is MPEG-TS comes back with a `master` on
+`usher.ttvnw.net`.
+
+```bash
+MASTER=$(curl -s -X POST -H "Content-Type: application/json" \
+  -d "{\"twitch_channel\":\"<channel>\",\"access_token\":\"$TOKEN\",\"resolution\":\"720p60\"}" \
+  https://twoku-web.clstr.dev/getlivestream \
+  | python3 -c "
+import json, sys
+print(json.load(sys.stdin)['stream_data']['streams']['720p60']['master'])
+")
+
+curl -s --compressed "$MASTER" -o playlist.m3u8
+grep -c '\.ts$' playlist.m3u8      # the segments, MPEG-TS
+grep -c '\.mp4$' playlist.m3u8     # should be zero
+grep -c 'EXT-X-MAP' playlist.m3u8   # should be zero
+```
+
+**The live playlist is a sliding window, so read it twice.** The
+media-sequence number has moved on by the second read, and the segments
+that have rolled out of the window are still fetchable — the player
+reaches back for them:
+
+```bash
+grep 'MEDIA-SEQUENCE' playlist.m3u8
+sleep 15
+curl -s --compressed "$MASTER" -o playlist2.m3u8
+grep 'MEDIA-SEQUENCE' playlist2.m3u8   # a different number
+```
+
+The segment from the first read is still served:
+
+```bash
+SEG=$(grep '\.ts$' playlist.m3u8 | head -1)
+curl -s "https://twoku-web.clstr.dev/vodproxy/<token>/$SEG" -o segment.ts
+ffprobe -v error -show_entries stream=codec_name,width,height \
+  -of default=noprint_wrappers=1 segment.ts
+```
+
+Then play it on the device and look for the beacon, exactly as for a
+broadcast.
 
 ### What was seen
 
@@ -224,6 +319,19 @@ whole broadcast is reachable, not just the start of it.
 An MPEG-TS broadcast from the same channel played at the same time,
 straight from Twitch's CDN.
 
+On 2026-12-16, the live case was found and fixed the same way. A live
+channel that Twitch stores as fragmented MP4 did not start on the device:
+the console showed `still buffering after 20 seconds` and then
+`playback error: -5 - malformed data`, and no playback beacon. The
+backend was handing the device the master playlist, and every variant in
+it was fragmented MP4. After the change, the same channel came back
+with a `/vodproxy/` master, the proxied playlist listed `.ts` segments
+with no `EXT-X-MAP` and no `.mp4` references, and the segments probed as
+MPEG-TS, 1280x720 h264 with aac.
+
+**This has not yet been played on a device** — that is the outstanding
+item at the top of this file.
+
 ---
 
 ## Cheat sheet
@@ -232,7 +340,7 @@ straight from Twitch's CDN.
 |---|---|
 | the module | `backend/authhandler/proxy.py` |
 | the routes | `GET /vodproxy/<token>/index.m3u8`, `GET /vodproxy/<token>/<segment>.ts` |
-| the sessions | the `VODProxySession` table |
+| the sessions | the `VODProxySession` table, the `live` flag tells the two apart |
 | the detection | the media playlist has an `EXT-X-MAP` |
 | the backend log | `Remuxing fragmented-MP4 rendition <quality> for <token>` |
 | the device log | the `VODStartInitiate` beacon |

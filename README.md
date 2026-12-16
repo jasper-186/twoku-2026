@@ -31,11 +31,15 @@ it goes through the backend, which is deployed at `https://twoku-web.clstr.dev/`
 | `/register` | GET | Begins the device-code login. Returns a short user code as plain text. |
 | `/unregister` | POST | Polls the device-code grant for tokens. *(The name is historical — it is the token-exchange step.)* |
 | `/refresh` | POST | Exchanges a refresh token for a new access token. |
-| `/getlivestream` | POST | `{twitch_channel, access_token, resolution}` → playback URL for a live stream. |
-| `/getvod` | POST | `{video_id, access_token, resolution}` → playback URL for a VOD. |
+| `/getlivestream` | POST | `{twitch_channel, access_token, resolution}` → playback URL for a live stream. `404` when the channel is offline. |
+| `/getvod` | POST | `{video_id, access_token, resolution}` → playback URL for a VOD. `404` when the broadcast is gone. |
+| `/vodproxy/<token>/index.m3u8` | GET | The MPEG-TS playlist for a broadcast or live stream that Twitch stores as fragmented MP4, which the Roku player will not start. |
+| `/vodproxy/<token>/<segment>.ts` | GET | One segment of that playlist, remuxed to MPEG-TS. |
 
 The backend resolves playback URLs by shelling out to `streamlink`, so the
-device receives a master playlist URL and nothing more.
+device receives a master playlist URL and nothing more — unless the stream
+is fragmented MP4, which the Roku player refuses to start. Those are
+remuxed to MPEG-TS and served from `/vodproxy/` instead.
 
 Everything else — Helix browsing, search, followed channels, chat badges —
 is fetched **directly from Twitch by the Roku app**, using the token it holds.

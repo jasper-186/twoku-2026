@@ -56,18 +56,63 @@ function getStreamLink() as Object
     
     url.AsyncPostFromString(FormatJson(request))
     msg = port.WaitMessage(0)
-    response_string =msg.GetString()
+    if msg = invalid
+        ? "GetLiveStream > getStreamLink > no response from the backend"
+        m.top.errorMessage = "Could not reach the server"
+        return ""
+    end if
+    response_string = msg.GetString()
 
     '? "getStreamLink response: " + response_string
     response = ParseJson(response_string)
     '? response
-    
+
+    ' A channel that is offline comes back as an error rather than as a
+    ' stream, so there is no stream_data to read. Reading it anyway would
+    ' be a runtime error, and the user would be left with a black screen
+    ' and no explanation.
+    if response = invalid
+        ? "GetLiveStream > getStreamLink > invalid response"
+        m.top.errorMessage = "Could not reach the server"
+        return ""
+    end if
+
+    if response.error <> invalid and response.error <> ""
+        ? "GetLiveStream > getStreamLink > error: " + response.error
+        if response.error = "channel is offline"
+            m.top.errorMessage = "This channel is offline"
+        else
+            m.top.errorMessage = "Could not start this stream"
+        end if
+        return ""
+    end if
+
     stream_data = response.stream_data
-    stream_quality = stream_data.streams[videoQualityText]
+    if stream_data = invalid
+        ? "GetLiveStream > getStreamLink > no stream data"
+        m.top.errorMessage = "Could not start this stream"
+        return ""
+    end if
+
+    streams = stream_data.streams
+    if streams = invalid
+        ? "GetLiveStream > getStreamLink > no streams"
+        m.top.errorMessage = "Could not start this stream"
+        return ""
+    end if
+
+    stream_quality = streams[videoQualityText]
+    if stream_quality = invalid
+        ? "GetLiveStream > getStreamLink > no " + videoQualityText + " stream"
+        m.top.errorMessage = "Could not start this stream"
+        return ""
+    end if
+
     ? "Stream Quality Text"
     ? videoQualityText
     ? "Stream Quality Url"
     ? redactUrl(stream_quality.master)
+    m.top.errorMessage = ""
     return stream_quality.master
 end function
 

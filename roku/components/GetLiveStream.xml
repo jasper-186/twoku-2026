@@ -6,6 +6,7 @@
         <field id="streamerRequested" type="string" />
         <field id="streamerUserId" type="string" />
         <field id="streamUrl" type="uri" />
+        <field id="errorMessage" type="string" value="" />
     </interface>
     
     <script type="text/brightscript" uri="pkg:/components/GetLiveStream.brs" />

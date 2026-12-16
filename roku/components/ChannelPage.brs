@@ -17,6 +17,7 @@ sub init()
 
     m.liveStreamLabel = m.top.findNode("liveStreamLabel")
     m.recentVideosLabel = m.top.findNode("recentVideosLabel")
+    m.streamError = m.top.findNode("streamError")
 
     m.getUserChannel = createObject("roSGNode", "GetUserChannel")
     m.getUserChannel.observeField("searchResults", "onGetUserInfo")
@@ -26,9 +27,11 @@ sub init()
 
     m.getLiveStream = createObject("roSGNode", "GetLiveStream")
     m.getLiveStream.observeField("streamUrl", "onGetVideoUrl")
+    m.getLiveStream.observeField("errorMessage", "onLiveStreamError")
 
     m.getPreviousLiveStreamVideo = createObject("roSGNode", "GetPreviousLiveStreamVideo")
     m.getPreviousLiveStreamVideo.observeField("streamUrl", "onGetVideoUrl")
+    m.getPreviousLiveStreamVideo.observeField("errorMessage", "onVideoError")
 
     m.streamItem.observeField("itemSelected", "onVideoItemSelect")
     m.pastBroadcastsList.observeField("itemSelected", "onVideoItemSelect")
@@ -63,16 +66,57 @@ sub onGetFocus()
 end sub
 
 sub onGetVideoUrl()
+    ' A failed lookup leaves the URL empty. Passing that on would start the
+    ' player on an empty URL, and the user would see a black screen with
+    ' no explanation rather than a message saying what went wrong.
+    '
+    ' This handler serves both the live stream and the past broadcasts, so
+    ' the URL that is checked is the one that belongs to the list that has
+    ' the focus.
     if m.pastBroadcastsList.hasFocus()
+        if m.getPreviousLiveStreamVideo.streamUrl = invalid or m.getPreviousLiveStreamVideo.streamUrl = ""
+            return
+        end if
         m.top.thumbnailInfo = m.getPreviousLiveStreamVideo.thumbnailInfo
         m.top.videoUrl = m.getPreviousLiveStreamVideo.streamUrl
         ? "ChannelPage > thumbnailInfo > "; m.getPreviousLiveStreamVideo.thumbnailInfo
     else if m.streamItem.hasFocus()
+        if m.getLiveStream.streamUrl = invalid or m.getLiveStream.streamUrl = ""
+            return
+        end if
         m.top.streamUrl = m.getLiveStream.streamUrl
+    end if
+    ' The stream is playing, so the message from a failed attempt is stale.
+    m.streamError.visible = false
+end sub
+
+' The stream could not be started - the channel is offline, the broadcast
+' is gone, or the backend could not be reached. Say so on the page rather
+' than leaving a black screen behind.
+'
+' The two tasks are watched separately, so a message from one of them is
+' never shown for a failure of the other.
+sub onLiveStreamError()
+    setStreamError(m.getLiveStream.errorMessage)
+end sub
+
+sub onVideoError()
+    setStreamError(m.getPreviousLiveStreamVideo.errorMessage)
+end sub
+
+sub setStreamError(message)
+    ? "ChannelPage > stream error > " message
+    if message = "" or message = invalid
+        m.streamError.visible = false
+    else
+        m.streamError.text = message
+        m.streamError.visible = true
     end if
 end sub
 
 sub onVideoItemSelect()
+    ' A new selection clears the message from the last one.
+    m.streamError.visible = false
     if m.pastBroadcastsList.hasFocus()
         ? "ChannelPage >> video select "
         m.top.videoTitle = m.pastBroadcastsList.content.getChild(m.pastBroadcastsList.rowItemSelected[0]).getChild(m.pastBroadcastsList.rowItemSelected[1]).Title
