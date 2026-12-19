@@ -143,6 +143,22 @@ playlist, the segment names are absolute CDN URLs, and the source playlist
 is re-read as the window moves. The `live` flag on the `VODProxySession`
 row is what tells the proxy which case it is dealing with.
 
+**The remux keeps the source's timestamps.** The player needs the segments
+of a stream to run on from one to the next, and ffmpeg rebases every file
+it is given onto its own zero unless it is told not to. So the remux is
+`ffmpeg -copyts -muxdelay 0 -muxpreload 0`, which carries the source's
+own timestamps into the MPEG-TS — the same shape Twitch's own MPEG-TS has.
+Without it every segment starts at 1.4 seconds and the clock jumps
+backwards at every segment boundary, which is what stalled live playback.
+
+**A segment is found by its name, not by a cache.** The backend runs four
+workers, each with its own cache, and a worker that never served the
+playlist has never seen a segment name. So a segment that has rolled out
+of the live window — the player reaches back for one — is fetched from
+the CDN by putting its URL together again from the name of the file it is
+on the CDN and the directory the playlist lists its segments in. A
+segment the source genuinely does not have is a `404`.
+
 Only fragmented-MP4 broadcasts and live streams go through the proxy.
 MPEG-TS broadcasts and MPEG-TS live streams are served straight from
 Twitch's CDN.

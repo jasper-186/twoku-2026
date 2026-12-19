@@ -184,5 +184,13 @@ LOGGING = {
             # to the root logger would write every line out a second time.
             "propagate": False,
         },
+        # The proxy says when a rendition is remuxed. Without this the
+        # line never reaches the log, because the root logger is at
+        # WARNING.
+        "authhandler.proxy": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
     },
 }

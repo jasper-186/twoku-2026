@@ -68,13 +68,17 @@ def redact_url(url):
     return urlunsplit((parts.scheme, parts.netloc, parts.path, '', ''))
 
 
-def summarize_stream(stream_data):
+def summarize_stream(stream_data, quality=None):
     """The streamlink payload, without tokens or signed URLs."""
     if settings.LOG_SENSITIVE_DATA:
         return stream_data
     metadata = stream_data.get('metadata', {})
     streams = stream_data.get('streams', {})
     best = streams.get('best') or streams.get('worst') or {}
+    # The master of the quality that was asked for, because that is the
+    # one the device is handed. The one under "best" is a different
+    # rendition and says nothing about whether this one was remuxed.
+    chosen = streams.get(quality) or {}
     return {
         'plugin': stream_data.get('plugin'),
         'metadata': {
@@ -87,7 +91,7 @@ def summarize_stream(stream_data):
             key for key in streams
             if key not in ('audio_only', 'best', 'worst')
         ),
-        'master': redact_url(best.get('master', '')),
+        'master': redact_url(chosen.get('master') or best.get('master', '')),
     }
 
 
@@ -137,6 +141,9 @@ def vodproxy_playlist(request, token):
     except Exception as e:
         logger.error(f"Could not build the proxy playlist for {token}: {str(e)}")
         return HttpResponse("could not build the playlist", status=500)
+    logger.info(
+        f"Proxy playlist for {token} ({'live' if session.live else 'broadcast'}): "
+        f"{playlist.count('.ts')} segments")
     return HttpResponse(playlist, content_type="application/vnd.apple.mpegurl")
 
 
@@ -151,9 +158,13 @@ def vodproxy_segment(request, token, name):
     try:
         remuxer = vodproxy.remuxer_for(session.token, session.source_url, live=session.live)
         data = remuxer.segment(name)
+    except vodproxy.SegmentNotFound as e:
+        logger.info(f"No such segment for {token}: {str(e)[:120]}")
+        return HttpResponse("no such segment", status=404)
     except Exception as e:
         logger.error(f"Remux failed for {name}: {str(e)}")
         return HttpResponse("remux failed", status=500)
+    logger.info(f"Proxy segment {name[:48]} for {token}: {len(data)} bytes")
     return HttpResponse(data, content_type="video/mp2t")
 
 
@@ -412,7 +423,7 @@ def getlivestream(request):
                 vodproxy.prune_sessions()
                 vodproxy.proxy_if_fragmented(
                     stream_data, quality, settings.DJANGO_BASE_URL, live=True)
-            logger.info(f"Stream URL: {summarize_stream(stream_data)}")
+            logger.info(f"Stream URL: {summarize_stream(stream_data, quality)}")
             return JsonResponse({'stream_data': stream_data})
         
         except Exception as e:
@@ -473,7 +484,7 @@ def getvod(request):
                 vodproxy.prune_sessions()
                 vodproxy.proxy_if_fragmented(
                     stream_data, quality, settings.DJANGO_BASE_URL)
-            logger.info(f"Stream URL: {summarize_stream(stream_data)}")
+            logger.info(f"Stream URL: {summarize_stream(stream_data, quality)}")
             return JsonResponse({'stream_data': stream_data})
         
         except Exception as e:

@@ -20,7 +20,7 @@ import subprocess
 import time
 import uuid
 from collections import OrderedDict
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from django.conf import settings
@@ -160,6 +160,25 @@ def segment_name(url_or_name):
     return name + '.ts'
 
 
+def segment_directory(url):
+    """The directory the segments of a playlist are served from.
+
+    A live playlist lists absolute CDN URLs whose path sometimes carries
+    a shard - /s1/v1/segment/ - that comes and goes over the life of a
+    stream. The same file is served under the sharded path and under the
+    plain one, so the plain one is used. A segment URL can then be put
+    together again from the name of the file, which is what lets any
+    worker serve a segment it has never seen.
+    """
+    parts = urlsplit(url)
+    path = re.sub(r'^/s\d+(?=/)', '', parts.path.rsplit('/', 1)[0] + '/')
+    return '%s://%s%s' % (parts.scheme, parts.netloc, path)
+
+
+class SegmentNotFound(Exception):
+    """The source does not have the segment that was asked for."""
+
+
 class SegmentRemuxer:
     """Remuxes the segments of one fragmented-MP4 rendition into MPEG-TS.
 
@@ -167,6 +186,11 @@ class SegmentRemuxer:
     the playlist the CDN serves moves on as the broadcast goes. So the
     source playlist is re-read when it is asked for, and the segments it
     lists are remembered by name.
+
+    The segments are fetched from more than one worker, and a worker that
+    never served the playlist has never seen a segment name. So a segment
+    is not only looked up by name: its URL can be put together again from
+    the name of the file it is on the CDN.
     """
 
     def __init__(self, source_playlist_url, live=False):
@@ -178,6 +202,11 @@ class SegmentRemuxer:
         self.known_segments = OrderedDict()
         self.cache = OrderedDict()
         self.init_url = None
+        # The directory the segments are served from, and the query they
+        # carry. A segment's name and the two together are enough to
+        # fetch it without having seen the playlist that listed it.
+        self.segment_directory = None
+        self.segment_query = ''
         self.read_at = 0
         self.playlist = self._read_playlist()
         self.read_at = time.monotonic()
@@ -205,7 +234,13 @@ class SegmentRemuxer:
                     init_url = self._absolute(match.group(1))
             elif not line.startswith('#'):
                 segments.append((duration, line))
-                segment_urls[segment_name(line)] = self._absolute(line)
+                absolute = self._absolute(line)
+                segment_urls[segment_name(line)] = absolute
+                # The directory the segments are served from, and the
+                # query they carry, so that a segment can be fetched by
+                # its name alone.
+                self.segment_directory = segment_directory(absolute)
+                self.segment_query = urlsplit(absolute).query
 
         self.segments = segments
         self.segment_urls = segment_urls
@@ -227,6 +262,7 @@ class SegmentRemuxer:
             while len(self.known_segments) > KNOWN_SEGMENTS:
                 self.known_segments.popitem(last=False)
         self.init_url = init_url
+        self.playlist = text
         return text
 
     def _absolute(self, url):
@@ -287,6 +323,46 @@ class SegmentRemuxer:
             out.append(segment_name(line))
         return '\n'.join(out) + '\n'
 
+    def _rebuild(self, name):
+        """The URLs a segment that is not in the playlist any more has.
+
+        The name of a segment is the name of the file it is on the CDN,
+        so its URL can be put together again from the directory the
+        playlist lists its segments in. That is what makes a segment
+        reachable on a worker that never served the playlist: the segment
+        has rolled out of the window, but the file is still there.
+        """
+        if not self.segment_directory:
+            return []
+        stem = name[:-3] if name.endswith('.ts') else name
+        urls = [self.segment_directory + stem + '.mp4']
+        # The extension is a guess - the name of the segment is the name
+        # of the file with the extension changed - so the name without
+        # one is tried as well.
+        urls.append(self.segment_directory + stem)
+        if self.segment_query:
+            urls = [url + '?' + self.segment_query for url in urls]
+        return urls
+
+    def _fetch(self, url):
+        """A file from the CDN."""
+        response = requests.get(url, timeout=FETCH_TIMEOUT)
+        if response.status_code in (400, 404):
+            # The CDN answers 400 for a name it does not know, and 404
+            # for a file that is not there any more.
+            raise SegmentNotFound(url)
+        response.raise_for_status()
+        return response.content
+
+    def _fetch_any(self, urls):
+        """The first of these files the CDN has."""
+        for url in urls:
+            try:
+                return self._fetch(url)
+            except SegmentNotFound:
+                continue
+        raise SegmentNotFound(', '.join(urls))
+
     def segment(self, name):
         """One segment, remuxed to MPEG-TS."""
         if name in self.cache:
@@ -297,19 +373,39 @@ class SegmentRemuxer:
         if media_url is None:
             # A segment that has not been seen yet. Read the playlist again
             # in case it has just come into the window.
-            self._read_playlist()
+            try:
+                self._read_playlist()
+            except Exception as e:
+                logger.warning(
+                    f"Could not read the playlist {self.source_url}: {str(e)}")
             media_url = self.known_segments.get(name)
-        if media_url is None:
-            raise RuntimeError('Unknown segment: ' + name)
+
+        if media_url is not None:
+            media = self._fetch(media_url)
+        else:
+            # The segment has rolled out of the window. Its name is all
+            # that is needed to fetch it.
+            media = self._fetch_any(self._rebuild(name))
 
         init_url = self.init_url or (self.base_url + 'init-0.mp4')
-        init = requests.get(init_url, timeout=FETCH_TIMEOUT).content
-        media = requests.get(media_url, timeout=FETCH_TIMEOUT).content
+        init = self._fetch(init_url)
 
         result = subprocess.run(
             [
                 'ffmpeg', '-hide_banner', '-loglevel', 'error',
-                '-i', 'pipe:0', '-c', 'copy', '-f', 'mpegts', 'pipe:1',
+                # The source's own timestamps are kept. Without -copyts
+                # ffmpeg rebases every segment onto its own zero, so each
+                # one starts at about 1.4 seconds no matter where it sat
+                # in the broadcast, and the player sees the clock jump
+                # backwards at every segment boundary.
+                '-copyts', '-i', 'pipe:0', '-c', 'copy',
+                # The MPEG-TS muxer's own offset from the source. At
+                # their defaults they shift every segment by the same
+                # 1.4 seconds; at zero the output carries the source's
+                # timestamps exactly, which is what Twitch's own MPEG-TS
+                # does.
+                '-muxdelay', '0', '-muxpreload', '0',
+                '-f', 'mpegts', 'pipe:1',
             ],
             input=init + media,
             capture_output=True,
