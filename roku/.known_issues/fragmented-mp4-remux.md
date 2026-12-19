@@ -48,8 +48,11 @@
   the remuxed segments from the local backend the whole time.
 - **Not yet verified on device:** 2026-12-18 — the deployment still runs
   the old remux, so the device has not played a live stream *through the
-  deployment* with the fixes in place. The recipe below is how to do that
-  once the backend is deployed.
+  deployment* with the fixes in place. The deployment runs the image
+  `:latest`, and `:latest` only moves when a release tag is pushed, so
+  getting the fixes in is a tag and a pod restart — see
+  `backend/DEPLOYMENT-NOTES.md`. The recipe below is how to check which
+  remux is running and how to play the stream once it does.
 
 ---
 
@@ -431,6 +434,45 @@ ffprobe -v error -show_entries stream=codec_name,width,height \
 Then play it on the device and look for the beacon, exactly as for a
 broadcast.
 
+### 6. Telling the two remuxes apart from the outside
+
+The old remux rebases every segment onto its own zero, so every segment
+of a stream starts at `1.400`. The new one keeps the source's
+timestamps, so they run on from one to the next. Two segments of the
+proxied playlist settle it — and it needs no device and no cluster
+access:
+
+```bash
+MASTER=$(curl -s -X POST -H "Content-Type: application/json" \
+  -d "{\"twitch_channel\":\"<channel>\",\"access_token\":\"$TOKEN\",\"resolution\":\"720p60\"}" \
+  https://twoku-web.clstr.dev/getlivestream \
+  | python3 -c "
+import json, sys
+print(json.load(sys.stdin)['stream_data']['streams']['720p60']['master'])
+")
+
+curl -s --compressed "$MASTER" -o playlist.m3u8
+BASE=${MASTER%/index.m3u8}
+
+for SEG in $(grep '\.ts$' playlist.m3u8 | head -2); do
+  curl -s "$BASE/$SEG" -o segment.ts
+  ffprobe -v error -select_streams v:0 -show_entries packet=pts_time \
+    -of csv=p=0 segment.ts | head -1 | tr -d ','
+done
+```
+
+| the first number | the second | what it is |
+|---|---|---|
+| `1.400000` | `1.400000` | the old remux — the deployment does not have the fixes |
+| a large number | a larger one | the new remux — the deployment has the fixes |
+
+**A channel has to be found that is stored as fragmented MP4** for this
+to mean anything. Twitch chooses the container per channel and can change
+it between broadcasts, so a channel that is MPEG-TS today may be
+fragmented MP4 tomorrow — and a channel that is MPEG-TS is served
+straight from Twitch's CDN, with no `/vodproxy/` master and no segments
+to compare.
+
 ### What was seen
 
 On 2026-12-13, a 7.7 hour broadcast stored as fragmented MP4 was
@@ -484,6 +526,13 @@ as long as it was watched, and the console had no playback error in it.
 **The deployment has still not played it** — that is the outstanding item
 at the top of this file.
 
+On 2026-12-19 the deployment was checked again from the outside and it
+still served the old remux: every segment of a live fragmented-MP4
+playlist started at `1.400`. The cause is the deployment, not the code —
+it runs the image `:latest`, and `:latest` is only written by a release
+build, so the fixes are not in it until they are tagged and released.
+`backend/DEPLOYMENT-NOTES.md` has the steps.
+
 ---
 
 ## Cheat sheet
@@ -494,9 +543,12 @@ at the top of this file.
 | the routes | `GET /vodproxy/<token>/index.m3u8`, `GET /vodproxy/<token>/<segment>.ts` |
 | the sessions | the `VODProxySession` table, the `live` flag tells the two apart |
 | the detection | the media playlist has an `EXT-X-MAP` |
+| the old remux | every segment starts at `1.400` |
+| the new remux | the segments carry the source's timestamps and run on |
 | the backend log | `Remuxing fragmented-MP4 rendition <quality> for <token>` |
 | the backend log | `Proxy segment <name> for <token>: <bytes> bytes` |
 | the device log | the `VODStartInitiate` beacon |
+| getting the fix deployed | tag the commit, push the tag, restart the pod |
 
 The Roku debugging documentation is at
 <https://developer.roku.com/dev/docs/debugging>.

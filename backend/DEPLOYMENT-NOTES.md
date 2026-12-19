@@ -7,8 +7,8 @@ fixed.
 
 ## Status
 
-- **Open:** all three.
-- **Last reviewed:** 2026-11-25.
+- **Open:** all four.
+- **Last reviewed:** 2026-12-19.
 
 ---
 
@@ -81,6 +81,47 @@ is worth knowing that it exists.
 
 ---
 
+## 4. The running image is `:latest`, and `:latest` only moves on a release
+
+The deployment names the image without a tag:
+
+```yaml
+image: ghcr.io/jasper-186/twoku-2026/backend
+imagePullPolicy: Always
+```
+
+So it runs `:latest`, and `:latest` is written by the release workflow —
+**not** by a push to a branch. The workflow runs on a `v*` or `release-*`
+tag, and it only pushes `:latest` for a release rather than a pre-release:
+
+```bash
+docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+docker push "$IMAGE:latest"
+```
+
+A branch push therefore changes nothing in the cluster. The code reaches
+the running pod in two steps, and both have to happen:
+
+1. **Tag the commit that has the change** and push the tag. The workflow
+   builds it and moves `:latest` to it.
+2. **Restart the pod.** ArgoCD has nothing to sync — the deployment's
+   pod template has not changed — so the pod that is running keeps the
+   image it started with. `imagePullPolicy: Always` means a new pod
+   pulls the new `:latest`, and a restart is what starts a new pod.
+
+```bash
+git tag release-v1.0.7 <commit>
+git push origin release-v1.0.7
+kubectl -n twoku-webapp rollout restart deploy/twoku-webapp
+kubectl -n twoku-webapp rollout status deploy/twoku-webapp
+```
+
+**What is running can be checked from the outside**, without touching
+the cluster — the shape of the remuxed segments tells it apart, because
+the old remux rebases every segment onto its own zero and the new one
+keeps the source's timestamps. See
+`roku/.known_issues/fragmented-mp4-remux.md` for the recipe.
+
 ## Why these are not fixed here
 
 They are all deployment decisions — a secret reference, a volume, an
@@ -97,6 +138,9 @@ cheap while the service is small.
 |---|---|
 | the namespace | `twoku-webapp` |
 | the deployment | `twoku-webapp` |
+| the image | `ghcr.io/jasper-186/twoku-2026/backend` — untagged, so `:latest`, pulled `Always` |
 | the settings | `DJANGO_BASE_URL`, `DJANGO_SECRET_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `DJANGO_LOG_LEVEL`, `LOG_SENSITIVE_DATA` |
 | the compose deployment | `backend/docker-compose.yml` — mounts the volume and sets `DJANGO_DATABASE_PATH` |
 | reading the deployment | `kubectl -n twoku-webapp get deploy twoku-webapp -o yaml` |
+| the pod's log | `kubectl -n twoku-webapp logs deploy/twoku-webapp` |
+| getting a change in | tag the commit, push the tag, `kubectl -n twoku-webapp rollout restart deploy/twoku-webapp` |
