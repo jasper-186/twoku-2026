@@ -445,9 +445,18 @@ MPEG-TS or fragmented MP4, and the choice is per channel — about a quarter
 of live channels are fragmented MP4. `/getlivestream` remuxes those the same
 way. A live playlist is a sliding window rather than a fixed list, so the
 proxy re-reads it as it moves, takes the init segment from the `EXT-X-MAP`
-URI rather than from `init-0.mp4`, and keeps the URL of every segment it
-has seen so the player can reach back for one that has rolled out of the
-window.
+URI rather than from `init-0.mp4`, and finds a segment by its **name**
+rather than by a cache — the name of a segment is the name of the file it
+is on the CDN, so the player can reach back for one that has rolled out
+of the window.
+
+**The remux keeps the source's timestamps.** The segments of a stream have
+to run on from one to the next, and ffmpeg rebases every file it is given
+onto its own zero unless it is told not to. The remux is `-copyts
+-muxdelay 0 -muxpreload 0`, so the output carries the source's timestamps
+— the same shape Twitch's own MPEG-TS has. Without it every segment
+starts at about 1.4 seconds and the clock jumps backwards at every segment
+boundary, which is what stalled the live playback.
 
 When a stream cannot be resolved — the channel is offline, the broadcast is
 gone — the backend answers `404` with `{"error": ...}` and **no**

@@ -11,10 +11,45 @@
 - **Fixed:** 2026-12-16 — **live streams** that Twitch stores as
   fragmented MP4 are remuxed too. They were not before, and the player
   refused to start them.
-- **Not yet verified on device:** 2026-12-16 — the live remux has been
-  checked from the outside (the proxied playlist lists `.ts` segments
-  with no `EXT-X-MAP`, and the segments probe as MPEG-TS), but it has
-  not yet been played on a device. The recipe below is how to do that.
+- **Verified against the deployed backend:** 2026-12-18 — the live remux
+  was exercised against the running deployment from the outside. A live
+  channel stored as fragmented MP4 comes back with a `/vodproxy/` master;
+  the proxied playlist lists `.ts` segments with no `EXT-X-MAP` and no
+  `.mp4`; the segments probe as MPEG-TS, 1280x720 h264 with aac. The
+  sliding window moves and the segments that roll out of it are still
+  served. A live channel stored as MPEG-TS still goes straight to
+  Twitch's CDN.
+- **Fixed:** 2026-12-18 — **the remux keeps the source's timestamps.**
+  Every segment used to be remuxed onto its own zero, so the clock jumped
+  backwards at every segment boundary. That is what stalled the live
+  playback. The remux now carries the source's timestamps, which is the
+  shape Twitch's own MPEG-TS has.
+- **Fixed:** 2026-12-18 — **a segment is found by its name, not by a
+  cache.** The backend runs four workers, each with its own cache, so a
+  worker that had not served the playlist did not know the segment names.
+  A segment that has rolled out of the live window is now fetched from the
+  CDN by name, and one the source does not have is a `404` and not a `500`.
+- **Verified on device:** 2026-12-18 — **the offline-channel message.**
+  A channel that is offline is answered by the backend with a `404` and an
+  `error`, and the app now says so on the channel page instead of leaving
+  a black screen behind. The console shows the path end to end:
+
+  ```
+  GetLiveStream > getStreamLink > error: channel is offline
+  ChannelPage > stream error > This channel is offline
+  ```
+- **Verified on device:** 2026-12-18 — **the live remux, with the fixes in
+  place.** The deployment does not have them yet, so the device was pointed
+  at a local copy of the backend running the new code. A live channel
+  stored as fragmented MP4 played: the beacon fired, the player stayed in
+  `state="play"` with `error="false"`, the position and the media
+  sequence both moved on for as long as it was watched, and the console
+  had no playback error in it. The device pulled the proxied playlist and
+  the remuxed segments from the local backend the whole time.
+- **Not yet verified on device:** 2026-12-18 — the deployment still runs
+  the old remux, so the device has not played a live stream *through the
+  deployment* with the fixes in place. The recipe below is how to do that
+  once the backend is deployed.
 
 ---
 
@@ -83,6 +118,8 @@ requested:
    segment names turned into `.ts`.
 4. Each segment request fetches the init segment and the segment, pipes
    them through ffmpeg with the codec untouched, and serves MPEG-TS back.
+   The timestamps of the source are kept, so the segments of a stream run
+   on from one to the next.
 
 A ten second segment takes about a tenth of a second to remux, so
 playback starts almost immediately and nothing is held on disk beyond a
@@ -108,9 +145,12 @@ each of them:
 - The init segment is read from the `EXT-X-MAP` URI. The old code
   assumed `init-0.mp4` next to the playlist, which does not exist for a
   live stream — that URL answers `400`.
-- The segment URL of every segment that has been seen is kept by name.
-  The player reaches back a segment or two behind the window, and the
-  segment it wants has already rolled out of it.
+- A segment is found by its **name**, not by a cache. The player reaches
+  back a segment or two behind the window, and the segment it wants has
+  already rolled out of it. The name of a segment is the name of the file
+  it is on the CDN, so its URL can be put together again from the
+  directory the playlist lists its segments in — and the file is still
+  there after it has rolled out of the window.
 - The source playlist is re-read when it is asked for, at most once a
   second. The segment URLs are stable for a given media-sequence
   number, so a cached segment is still the same segment.
@@ -122,6 +162,83 @@ MP4, which is the container the player will not take.
 The `live` flag on the session is what tells the proxy which of the two
 it is dealing with. It is on the `VODProxySession` row, so any worker
 can serve the segments.
+
+### Why the live stream stalled
+
+The live remux reached the device and the player started — the playback
+beacon fired — and then the picture stopped:
+
+```
+12-19 02:23:26.448 sdkl [beacon.signal] |VODStartInitiate ----------> TimeBase(6506 ms)
+CustomVideo >> playback error: -5 - malformed data
+```
+
+Read over ECP while it was happening, the player was in `state="buffer"`
+with the position stuck at 11549 ms and the media sequence stuck at
+16954, and it gave up with:
+
+```
+<error category="mediaerror" cat_code="1" verbose="buffering is stalled"/>
+```
+
+Two faults were behind it. Neither of them is the container: the segments
+probed as MPEG-TS, 1280x720 h264 with aac.
+
+#### The clock jumped backwards at every segment
+
+ffmpeg rebases the timestamps of every file it is given onto its own
+zero, so each segment came out starting at about 1.4 seconds — no matter
+where in the broadcast it sat:
+
+| | first segment | second | third |
+|---|---|---|---|
+| the source, fragmented MP4 | 34304.033 | 34306.033 | 34308.033 |
+| the remux, before | 1.400 | 1.400 | 1.400 |
+| the remux, now | 34304.033 | 34306.033 | 34308.033 |
+
+A player that walks the segments in order sees the clock jump backwards
+every time it crosses a segment boundary. Twitch's own MPEG-TS does not
+do this: its live segments carry absolute timestamps that run on from one
+to the next, and its MPEG-TS broadcasts start at 64.000 and are at
+114.000 ten segments later. The remux is now in that shape.
+
+The fix is three flags: `-copyts` keeps the source's timestamps, and
+`-muxdelay 0 -muxpreload 0` set the MPEG-TS muxer's own offset from the
+source to zero. At their defaults the two mux options shift every segment
+by the same 1.4 seconds, which would have been harmless — but zero is
+what Twitch does.
+
+**The same fault was in the broadcast remux**, whose segments 0, 1 and 2
+all started at 1.400. It is fixed the same way.
+
+#### The worker could not find the segment
+
+The backend runs four gunicorn workers. Each has its own cache of the
+segments it has seen, so a worker that had not served the playlist did
+not know the segment names — and a segment that had just rolled out of
+the live window was not in the playlist any more either. The request was
+answered with a `500`:
+
+```
+Remux failed for <name>: Unknown segment: <name>
+```
+
+Measured against the deployed backend, eight requests for one segment
+answered five `500`s.
+
+A segment is now found by its name: the proxy remembers the directory the
+playlist lists its segments in and the query they carry, and a segment
+that is not in the playlist any more is fetched from that directory by
+name. The CDN still has the file. A segment the source genuinely does
+not have is a `404` and not a `500`.
+
+#### How the two were told apart
+
+The backend log has no `Remux failed` line from the time the device was
+playing — every segment the device asked for was fetched and remuxed
+without a fault. So the stall was not in the fetch. That left the
+timeline, and the timestamps are what the source and the remux did not
+agree about.
 
 ### Why the device is handed the media playlist and not a master
 
@@ -227,6 +344,22 @@ ffprobe -v error -show_entries stream=codec_name,width,height \
   -of default=noprint_wrappers=1 segment.ts
 ```
 
+**The timestamps of two segments have to run on from one to the next.**
+That is what the player needs, and it is what the remux gets wrong if the
+source's timestamps are not kept:
+
+```bash
+for SEG in $(grep '\.ts$' playlist.m3u8 | head -2); do
+  curl -s "https://twoku-web.clstr.dev/vodproxy/<token>/$SEG" -o segment.ts
+  ffprobe -v error -select_streams v:0 -show_entries packet=pts_time \
+    -of csv=p=0 segment.ts | head -1
+done
+```
+
+The second number has to be the larger one. A `1.400000` for every segment
+means the timestamps were rebased onto zero, and the clock jumps backwards
+at every segment boundary.
+
 ### 3. Play it on the device
 
 Open the broadcast in the app. The console log should show the playback
@@ -329,8 +462,27 @@ with a `/vodproxy/` master, the proxied playlist listed `.ts` segments
 with no `EXT-X-MAP` and no `.mp4` references, and the segments probed as
 MPEG-TS, 1280x720 h264 with aac.
 
-**This has not yet been played on a device** — that is the outstanding
-item at the top of this file.
+On 2026-12-18, the live remux was played on the device for the first
+time and it stalled: the beacon fired and then the player reported
+`playback error: -5 - malformed data`, and over ECP it was in
+`state="buffer"` with the position and the media sequence both stuck.
+The backend log had no `Remux failed` line from that window, so the
+segments were all fetched and remuxed — which left the timestamps, and
+the two faults described above. Both are fixed, and the remux now
+carries the source's timestamps the way Twitch's own MPEG-TS does.
+
+On 2026-12-18, the live remux was played on the device with both fixes
+in place. The deployment does not have them yet, so the device was pointed
+at a local copy of the backend running the new code — a small front door
+that forwarded the two endpoints that need the Twitch client secret
+(`/apptoken`, `/refresh`) to the deployment and served everything else
+from the local copy. The live channel stored as fragmented MP4 played:
+the beacon fired, the player stayed in `state="play"` with
+`error="false"`, the position and the media sequence both moved on for
+as long as it was watched, and the console had no playback error in it.
+
+**The deployment has still not played it** — that is the outstanding item
+at the top of this file.
 
 ---
 
@@ -343,6 +495,7 @@ item at the top of this file.
 | the sessions | the `VODProxySession` table, the `live` flag tells the two apart |
 | the detection | the media playlist has an `EXT-X-MAP` |
 | the backend log | `Remuxing fragmented-MP4 rendition <quality> for <token>` |
+| the backend log | `Proxy segment <name> for <token>: <bytes> bytes` |
 | the device log | the `VODStartInitiate` beacon |
 
 The Roku debugging documentation is at
