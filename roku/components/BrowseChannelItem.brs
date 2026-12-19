@@ -22,11 +22,38 @@ sub showContent()
     if itemContent = invalid
         return
     end if
-    m.itemThumbnail.uri = itemContent.HDPosterUrl
-    m.itemTitle.text = itemContent.Title
-    m.itemStreamer.text = itemContent.Description
-    m.itemCategory.text = itemContent.Categories
-    m.itemViewers.text = itemContent.ShortDescriptionLine2
+    ' A browse item can be missing a poster or a category: a clip whose
+    ' media has been taken down has no thumbnail, and a stream can have no
+    ' category at all. Assigning an invalid value to a node's field is a
+    ' runtime error, so the fields are checked first - the same way
+    ' ChannelStreamItem does it.
+    if itemContent.HDPosterUrl = invalid or itemContent.HDPosterUrl = ""
+        ' There is no placeholder image in the package - clear the poster
+        ' rather than point it at a file that is not there.
+        m.itemThumbnail.uri = ""
+    else
+        m.itemThumbnail.uri = itemContent.HDPosterUrl
+    end if
+    if itemContent.Title = invalid
+        m.itemTitle.text = ""
+    else
+        m.itemTitle.text = itemContent.Title
+    end if
+    if itemContent.Description = invalid
+        m.itemStreamer.text = ""
+    else
+        m.itemStreamer.text = itemContent.Description
+    end if
+    if itemContent.Categories = invalid
+        m.itemCategory.text = ""
+    else
+        m.itemCategory.text = itemContent.Categories
+    end if
+    if itemContent.ShortDescriptionLine2 = invalid
+        m.itemViewers.text = ""
+    else
+        m.itemViewers.text = itemContent.ShortDescriptionLine2
+    end if
     m.viewsRect.width = m.itemViewers.localBoundingRect().width + 16
     m.viewsRect.height = m.itemViewers.localBoundingRect().height
 end sub

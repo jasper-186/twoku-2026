@@ -92,9 +92,19 @@ function getStreamSearchResults(depth = 1) as Object
         getGameNameFromId(game_ids_url)
         getLoginFromId(user_ids_url)
         for each stream in result
+            ' A stream can have no category, and the games lookup is a
+            ' batch - so the name is missing for a stream that was not in
+            ' it. An invalid value here ends up in a node field, which is
+            ' a runtime error, so it is normalized the way GetUser does it.
             stream.game = m.gameNames[stream.game_id]
+            if stream.game = invalid
+                stream.game = ""
+            end if
             '? "login > "; m.loginNames[stream.id]
             stream.name = m.loginNames[stream.id]
+            if stream.name = invalid
+                stream.name = ""
+            end if
         end for
     end if
 
