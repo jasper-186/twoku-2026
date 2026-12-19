@@ -46,13 +46,16 @@
   sequence both moved on for as long as it was watched, and the console
   had no playback error in it. The device pulled the proxied playlist and
   the remuxed segments from the local backend the whole time.
-- **Not yet verified on device:** 2026-12-18 — the deployment still runs
-  the old remux, so the device has not played a live stream *through the
-  deployment* with the fixes in place. The deployment runs the image
-  `:latest`, and `:latest` only moves when a release tag is pushed, so
-  getting the fixes in is a tag and a pod restart — see
-  `backend/DEPLOYMENT-NOTES.md`. The recipe below is how to check which
-  remux is running and how to play the stream once it does.
+- **Verified on device:** 2026-12-19 — **the live remux, through the
+  deployment.** The deployment runs the fixes now — it was tagged, released
+  and the pod restarted, see `backend/DEPLOYMENT-NOTES.md` — and a live
+  channel stored as fragmented MP4 played on a Streaming Stick 4K *through
+  the deployment* rather than against a local copy of the backend. The app
+  was handed the `/vodproxy/` playlist URL, the playback beacon fired, the
+  player stayed in `state="play"` with `error="false"` while the position
+  moved on, and the console had no playback error in it. The segments the
+  device pulled from the proxy carried the source's timestamps and ran on
+  from one to the next.
 
 ---
 
@@ -434,6 +437,26 @@ ffprobe -v error -show_entries stream=codec_name,width,height \
 Then play it on the device and look for the beacon, exactly as for a
 broadcast.
 
+**Finding a live channel that is fragmented MP4** — roughly a quarter of
+the live channels are, but which ones changes with the broadcast, so ask
+the backend about the channels that are live now and look at the `master`
+it hands back:
+
+```bash
+curl -s -H "Client-Id: <client-id>" -H "Authorization: Bearer <token>" \
+  "https://api.twitch.tv/helix/streams?first=50" \
+  | python3 -c "
+import json, sys
+for s in json.load(sys.stdin)['data']:
+    print(s['user_login'])
+"
+```
+
+Feed each of those logins to `/getlivestream` and keep the ones whose
+`master` points at `/vodproxy/` — those are the ones that exercise the
+remux. A channel that is MPEG-TS comes back with a `master` on
+`usher.ttvnw.net` and never touches the proxy.
+
 ### 6. Telling the two remuxes apart from the outside
 
 The old remux rebases every segment onto its own zero, so every segment
@@ -523,15 +546,49 @@ the beacon fired, the player stayed in `state="play"` with
 `error="false"`, the position and the media sequence both moved on for
 as long as it was watched, and the console had no playback error in it.
 
-**The deployment has still not played it** — that is the outstanding item
+**The deployment had still not played it** — that was the outstanding item
 at the top of this file.
 
 On 2026-12-19 the deployment was checked again from the outside and it
 still served the old remux: every segment of a live fragmented-MP4
-playlist started at `1.400`. The cause is the deployment, not the code —
+playlist started at `1.400`. The cause was the deployment, not the code —
 it runs the image `:latest`, and `:latest` is only written by a release
 build, so the fixes are not in it until they are tagged and released.
 `backend/DEPLOYMENT-NOTES.md` has the steps.
+
+On 2026-12-19 the deployment was tagged, released and restarted, and the
+live remux was then played **through the deployment** on a Streaming Stick
+4K. A live channel stored as fragmented MP4 was opened in the app; the
+console showed the proxied playlist URL —
+
+```
+Stream Quality Url
+https://twoku-web.clstr.dev/vodproxy/<token>/index.m3u8
+```
+
+— and the playback beacon:
+
+```
+12-19 23:21:25.258 sdkl [beacon.signal] |VODStartInitiate ----------> TimeBase(449086 ms)
+12-19 23:21:25.258 sdkl [beacon.signal] |VODStartComplete ----------> Duration(3844 ms)
+```
+
+The player stayed in `state="play"` with `error="false"` and the position
+moved on at the rate of real time for as long as it was watched
+(`29616 ms` → `39221 ms` → `49250 ms` → `59333 ms` → `69376 ms` →
+`79433 ms`, ten seconds apart), and the console had no playback error in
+it. The backend logged the live playlist being re-read and every segment
+being served:
+
+```
+Proxy playlist for <token> (live): 14 segments
+Proxy segment <name> for <token>: 1993552 bytes
+```
+
+The segments the device pulled from the proxy carried the source's
+timestamps and ran on from one to the next — `15582.044`, `15584.044`,
+`15586.044`, `15588.044` for four consecutive segments, two seconds
+apart. Before the fix every one of them started at `1.400`.
 
 ---
 
